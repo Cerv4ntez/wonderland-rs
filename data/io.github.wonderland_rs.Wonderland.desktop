@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Wonderland
+Comment=Play the 1990 Magnetic Scrolls adventure from your own copy of the game
+Exec=wonderland %F
+Icon=applications-games
+Terminal=false
+Type=Application
+Categories=Game;AdventureGame;
+Keywords=adventure;text;interactive fiction;Magnetic Scrolls;
+StartupNotify=true

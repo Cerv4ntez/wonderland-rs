@@ -1,0 +1,9 @@
+[package]
+name = "wl-data"
+description = "Readers for the Magnetic Windows resource files of Wonderland (MS-DOS)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = "2"

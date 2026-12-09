@@ -1,0 +1,11 @@
+[package]
+name = "wl-play"
+description = "Plain terminal front end for testing the Wonderland story engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wl-data = { path = "../wl-data" }
+wl-vm = { path = "../wl-vm" }
+anyhow = "1"

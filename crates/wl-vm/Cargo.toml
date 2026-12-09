@@ -1,0 +1,9 @@
+[package]
+name = "wl-vm"
+description = "Magnetic Scrolls story engine (68000 subset with A-line traps), ported from Magnetic's emu.c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wl-data = { path = "../wl-data" }

@@ -1,0 +1,811 @@
+//! The game window: picture and story text, with the compass and item
+//! lists in a sidebar, as in the Magnetic Windows layout.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use wl_data::icon;
+use wl_vm::{Direction, Window as Panel};
+
+use crate::draw::{self, Surface};
+use crate::game::{Game, Item, LineKind, Update, Wait};
+use crate::map;
+
+pub struct Ui {
+    pub window: adw::ApplicationWindow,
+    title: adw::WindowTitle,
+    toasts: adw::ToastOverlay,
+    split: adw::OverlaySplitView,
+    picture_area: gtk::DrawingArea,
+    picture: Rc<RefCell<Option<Surface>>>,
+    text: gtk::TextView,
+    entry: gtk::Entry,
+    undo: gtk::Button,
+    compass: Vec<(Direction, gtk::Button)>,
+    carried: gtk::ListBox,
+    worn: gtk::ListBox,
+    here: gtk::ListBox,
+    here_title: gtk::Label,
+}
+
+pub struct App {
+    pub ui: Ui,
+    pub game: Game,
+    waiting: Wait,
+    pumping: bool,
+    /// Debugging: commands to type by themselves (WONDERLAND_SCRIPT,
+    /// separated by `;`; `#map` opens the map), then save a picture of
+    /// the window to WONDERLAND_SNAPSHOT and quit.
+    script: std::collections::VecDeque<String>,
+}
+
+pub type Shared = Rc<RefCell<App>>;
+
+const COMPASS: [(Direction, &str, i32, i32); 12] = [
+    (Direction::NorthWest, "NW", 0, 0),
+    (Direction::North, "N", 1, 0),
+    (Direction::NorthEast, "NE", 2, 0),
+    (Direction::West, "W", 0, 1),
+    (Direction::East, "E", 2, 1),
+    (Direction::SouthWest, "SW", 0, 2),
+    (Direction::South, "S", 1, 2),
+    (Direction::SouthEast, "SE", 2, 2),
+    (Direction::Up, "Up", 3, 0),
+    (Direction::Down, "Down", 3, 2),
+    (Direction::In, "In", 3, 1),
+    (Direction::Out, "Out", 1, 1),
+];
+
+fn direction_name(d: Direction) -> &'static str {
+    match d {
+        Direction::North => "Go north",
+        Direction::NorthEast => "Go northeast",
+        Direction::East => "Go east",
+        Direction::SouthEast => "Go southeast",
+        Direction::South => "Go south",
+        Direction::SouthWest => "Go southwest",
+        Direction::West => "Go west",
+        Direction::NorthWest => "Go northwest",
+        Direction::Up => "Go up",
+        Direction::Down => "Go down",
+        Direction::In => "Go in",
+        Direction::Out => "Go out",
+        Direction::Other(_) => "",
+    }
+}
+
+pub fn build(app: &adw::Application, game: Game) -> Shared {
+    let ui = build_ui(app);
+    let script = std::env::var("WONDERLAND_SCRIPT")
+        .map(|s| {
+            s.split(';')
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let shared = Rc::new(RefCell::new(App {
+        ui,
+        game,
+        waiting: Wait::Busy,
+        pumping: false,
+        script,
+    }));
+    connect(&shared);
+    shared.borrow().ui.window.present();
+    pump(&shared);
+    shared
+}
+
+fn build_ui(app: &adw::Application) -> Ui {
+    // ---- header bar
+    let title = adw::WindowTitle::new("Wonderland", "");
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&title));
+
+    let undo = gtk::Button::from_icon_name("edit-undo-symbolic");
+    undo.set_tooltip_text(Some("Take Back the Last Move (Ctrl+Z)"));
+    undo.set_action_name(Some("win.undo"));
+    header.pack_start(&undo);
+
+    let menu = gio::Menu::new();
+    let section = gio::Menu::new();
+    section.append(Some("_Save Game…"), Some("win.save"));
+    section.append(Some("_Restore Game…"), Some("win.restore"));
+    section.append(Some("Restart"), Some("win.restart"));
+    menu.append_section(None, &section);
+    let section = gio::Menu::new();
+    section.append(Some("_About Wonderland"), Some("app.about"));
+    menu.append_section(None, &section);
+    let menu_button = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .menu_model(&menu)
+        .primary(true)
+        .build();
+    menu_button.set_tooltip_text(Some("Main Menu"));
+    header.pack_end(&menu_button);
+
+    let sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("view-dual-symbolic")
+        .active(true)
+        .build();
+    sidebar_toggle.set_tooltip_text(Some("Compass and Items (F9)"));
+    header.pack_end(&sidebar_toggle);
+
+    let map_button = gtk::Button::from_icon_name("mark-location-symbolic");
+    map_button.set_tooltip_text(Some("Map (Ctrl+M)"));
+    map_button.set_action_name(Some("win.map"));
+    header.pack_end(&map_button);
+
+    // ---- picture
+    let picture: Rc<RefCell<Option<Surface>>> = Rc::new(RefCell::new(None));
+    let picture_area = gtk::DrawingArea::builder()
+        .content_height(240)
+        .vexpand(true)
+        .hexpand(true)
+        .build();
+    picture_area.add_css_class("picture-frame");
+    {
+        let picture = picture.clone();
+        picture_area.set_draw_func(move |_, cr, w, h| {
+            cr.set_source_rgb(0.07, 0.07, 0.08);
+            let _ = cr.paint();
+            if let Some(s) = picture.borrow().as_ref() {
+                s.draw_fit(cr, w as f64, h as f64);
+            }
+        });
+    }
+
+    // ---- story text
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .left_margin(24)
+        .right_margin(24)
+        .top_margin(18)
+        .bottom_margin(18)
+        .pixels_below_lines(10)
+        .pixels_inside_wrap(3)
+        .build();
+    text.add_css_class("story");
+    let buffer = text.buffer();
+    let tags = buffer.tag_table();
+    tags.add(
+        &gtk::TextTag::builder()
+            .name("heading")
+            .weight(700)
+            .scale(1.3)
+            .pixels_above_lines(14)
+            .build(),
+    );
+    tags.add(
+        &gtk::TextTag::builder()
+            .name("command")
+            .foreground("#3584e4")
+            .weight(600)
+            .pixels_above_lines(10)
+            .build(),
+    );
+    tags.add(
+        &gtk::TextTag::builder()
+            .name("note")
+            .style(gtk::pango::Style::Italic)
+            .foreground("#9a9996")
+            .build(),
+    );
+    buffer.create_mark(Some("end"), &buffer.end_iter(), false);
+
+    let clamp = adw::ClampScrollable::builder()
+        .maximum_size(820)
+        .tightening_threshold(600)
+        .child(&text)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&clamp)
+        .build();
+
+    let entry = gtk::Entry::builder()
+        .placeholder_text("What will you do now?")
+        .primary_icon_name("go-next-symbolic")
+        .hexpand(true)
+        .build();
+    entry.add_css_class("command-entry");
+    let entry_clamp = adw::Clamp::builder()
+        .maximum_size(820)
+        .tightening_threshold(600)
+        .margin_start(18)
+        .margin_end(18)
+        .margin_top(8)
+        .margin_bottom(12)
+        .child(&entry)
+        .build();
+
+    let story_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    story_box.append(&scroller);
+    story_box.append(&entry_clamp);
+
+    let paned = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .start_child(&picture_area)
+        .end_child(&story_box)
+        .resize_start_child(true)
+        .shrink_start_child(true)
+        .shrink_end_child(false)
+        .position(330)
+        .wide_handle(true)
+        .build();
+
+    // ---- sidebar: compass and items
+    let sidebar_box = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    sidebar_box.set_margin_top(12);
+    sidebar_box.set_margin_bottom(18);
+    sidebar_box.set_margin_start(12);
+    sidebar_box.set_margin_end(12);
+
+    let compass_grid = gtk::Grid::builder()
+        .row_spacing(6)
+        .column_spacing(6)
+        .halign(gtk::Align::Center)
+        .build();
+    let mut compass = Vec::new();
+    for (dir, label, col, row) in COMPASS {
+        let b = gtk::Button::with_label(label);
+        b.set_size_request(if col == 3 { 64 } else { 52 }, 44);
+        b.set_tooltip_text(Some(direction_name(dir)));
+        b.set_sensitive(false);
+        b.set_action_name(Some("win.command"));
+        b.set_action_target_value(Some(&dir.command().to_variant()));
+        if col == 3 {
+            b.set_margin_start(10);
+        }
+        compass_grid.attach(&b, col, row, 1, 1);
+        compass.push((dir, b));
+    }
+    sidebar_box.append(&section_label("Exits"));
+    sidebar_box.append(&compass_grid);
+
+    let carried = item_list("You are not carrying anything.");
+    let worn = item_list("You are not wearing anything.");
+    let here = item_list("There is nothing of note here.");
+    let here_title = section_label("Here");
+    sidebar_box.append(&section_label("Carrying"));
+    sidebar_box.append(&carried);
+    sidebar_box.append(&section_label("Wearing"));
+    sidebar_box.append(&worn);
+    sidebar_box.append(&here_title);
+    sidebar_box.append(&here);
+
+    let sidebar_scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&sidebar_box)
+        .build();
+    let split = adw::OverlaySplitView::builder()
+        .sidebar(&sidebar_scroll)
+        .content(&paned)
+        .sidebar_position(gtk::PackType::End)
+        .min_sidebar_width(300.0)
+        .max_sidebar_width(360.0)
+        .build();
+    sidebar_toggle
+        .bind_property("active", &split, "show-sidebar")
+        .bidirectional()
+        .build();
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&split));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&toolbar));
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Wonderland")
+        .default_width(1240)
+        .default_height(860)
+        .width_request(360)
+        .height_request(420)
+        .content(&toasts)
+        .build();
+
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 860sp").unwrap());
+    bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+    bp.add_setter(&sidebar_toggle, "active", Some(&false.to_value()));
+    window.add_breakpoint(bp);
+
+    Ui {
+        window,
+        title,
+        toasts,
+        split,
+        picture_area,
+        picture,
+        text,
+        entry,
+        undo,
+        compass,
+        carried,
+        worn,
+        here,
+        here_title,
+    }
+}
+
+fn section_label(text: &str) -> gtk::Label {
+    let l = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .margin_start(6)
+        .build();
+    l.add_css_class("heading");
+    l.add_css_class("dim-label");
+    l
+}
+
+fn item_list(empty: &str) -> gtk::ListBox {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    list.add_css_class("boxed-list");
+    let placeholder = gtk::Label::builder()
+        .label(empty)
+        .wrap(true)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    placeholder.add_css_class("dim-label");
+    list.set_placeholder(Some(&placeholder));
+    list
+}
+
+// ----------------------------------------------------------------------
+// Actions and signals
+
+fn connect(shared: &Shared) {
+    let app = shared.borrow();
+    let ui = &app.ui;
+    let window = &ui.window;
+
+    let s = shared.clone();
+    ui.entry.connect_activate(move |entry| {
+        let line = entry.text().to_string();
+        entry.set_text("");
+        send(&s, &line);
+    });
+
+    let command = gio::SimpleAction::new("command", Some(glib::VariantTy::STRING));
+    let s = shared.clone();
+    command.connect_activate(move |_, p| {
+        if let Some(line) = p.and_then(|p| p.get::<String>()) {
+            send(&s, &line);
+        }
+    });
+    window.add_action(&command);
+
+    let undo = gio::SimpleAction::new("undo", None);
+    let s = shared.clone();
+    undo.connect_activate(move |_, _| {
+        let mut out = Vec::new();
+        {
+            let mut a = s.borrow_mut();
+            if a.waiting != Wait::Input {
+                return;
+            }
+            a.game.undo(&mut out);
+            a.waiting = Wait::Busy;
+        }
+        apply(&s, out);
+        pump(&s);
+    });
+    window.add_action(&undo);
+
+    for (name, cmd) in [
+        ("save", "save"),
+        ("restore", "restore"),
+        ("restart", "restart"),
+        ("hints", "hint"),
+    ] {
+        let a = gio::SimpleAction::new(name, None);
+        let s = shared.clone();
+        a.connect_activate(move |_, _| send(&s, cmd));
+        window.add_action(&a);
+    }
+
+    let map_action = gio::SimpleAction::new("map", None);
+    let s = shared.clone();
+    map_action.connect_activate(move |_, _| show_map(&s));
+    window.add_action(&map_action);
+
+    let toggle = gio::SimpleAction::new("toggle-sidebar", None);
+    let split = ui.split.clone();
+    toggle.connect_activate(move |_, _| split.set_show_sidebar(!split.shows_sidebar()));
+    window.add_action(&toggle);
+
+    if let Some(gtk_app) = window.application() {
+        gtk_app.set_accels_for_action("win.undo", &["<Ctrl>z"]);
+        gtk_app.set_accels_for_action("win.save", &["<Ctrl>s"]);
+        gtk_app.set_accels_for_action("win.restore", &["<Ctrl>o"]);
+        gtk_app.set_accels_for_action("win.map", &["<Ctrl>m"]);
+        gtk_app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
+    }
+}
+
+/// Send a command typed or clicked by the player.
+fn send(shared: &Shared, line: &str) {
+    let line = line.trim();
+    let mut out = Vec::new();
+    {
+        let mut a = shared.borrow_mut();
+        if a.waiting != Wait::Input {
+            return;
+        }
+        a.game.send(line, &mut out);
+        a.waiting = Wait::Busy;
+        a.ui.entry.set_sensitive(false);
+    }
+    apply(shared, out);
+    pump(shared);
+}
+
+/// Run the story in main-loop slices until it waits for something.
+fn pump(shared: &Shared) {
+    if shared.borrow().pumping {
+        return;
+    }
+    shared.borrow_mut().pumping = true;
+    let s = shared.clone();
+    glib::idle_add_local(move || {
+        let mut out = Vec::new();
+        let wait = s.borrow_mut().game.pump(&mut out);
+        apply(&s, out);
+        if wait == Wait::Busy {
+            return glib::ControlFlow::Continue;
+        }
+        s.borrow_mut().pumping = false;
+        s.borrow_mut().waiting = wait.clone();
+        match wait {
+            Wait::Input => {
+                {
+                    let a = s.borrow();
+                    a.ui.entry.set_sensitive(true);
+                    a.ui.entry.grab_focus();
+                    a.ui.undo.set_sensitive(true);
+                }
+                run_script(&s);
+            }
+            Wait::Save(bytes) => save_dialog(&s, bytes),
+            Wait::Load(size) => load_dialog(&s, size),
+            Wait::Ended => {
+                let a = s.borrow();
+                a.ui.entry.set_sensitive(false);
+                add_line(&a.ui, "The story has ended.", LineKind::Note);
+            }
+            Wait::Failed(f) => {
+                let a = s.borrow();
+                a.ui.entry.set_sensitive(false);
+                add_line(
+                    &a.ui,
+                    &format!("The story engine stopped: {f}"),
+                    LineKind::Note,
+                );
+            }
+            Wait::Busy => {}
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// Show what the story produced.
+fn apply(shared: &Shared, updates: Vec<Update>) {
+    let mut location = false;
+    let mut items = false;
+    for u in updates {
+        match u {
+            Update::Line(t, kind) => add_line(&shared.borrow().ui, &t, kind),
+            Update::Picture(p) => {
+                let a = shared.borrow();
+                *a.ui.picture.borrow_mut() = p.as_deref().and_then(Surface::from_picture);
+                a.ui.picture_area.queue_draw();
+            }
+            Update::Location => location = true,
+            Update::Items => items = true,
+            Update::OpenWindow(w) => match w {
+                Panel::Map => show_map(shared),
+                Panel::Hints => toast(&shared.borrow().ui, "Hints are not available yet."),
+                Panel::CarriedItems | Panel::RoomItems | Panel::Compass => {
+                    shared.borrow().ui.split.set_show_sidebar(true)
+                }
+                Panel::Other(_) => {}
+            },
+            Update::Restarted => {
+                let a = shared.borrow();
+                a.ui.text.buffer().set_text("");
+            }
+        }
+    }
+    if location {
+        update_location(&shared.borrow());
+    }
+    if items {
+        update_items(shared);
+    }
+}
+
+fn add_line(ui: &Ui, text: &str, kind: LineKind) {
+    let buffer = ui.text.buffer();
+    let mut end = buffer.end_iter();
+    if end.offset() > 0 {
+        buffer.insert(&mut end, "\n");
+    }
+    let tag = match kind {
+        LineKind::Normal => None,
+        LineKind::Heading => Some("heading"),
+        LineKind::Command => Some("command"),
+        LineKind::Note => Some("note"),
+    };
+    let shown = if kind == LineKind::Command {
+        format!("› {text}")
+    } else {
+        text.to_string()
+    };
+    match tag {
+        Some(t) => buffer.insert_with_tags_by_name(&mut end, &shown, &[t]),
+        None => buffer.insert(&mut end, &shown),
+    }
+    if kind == LineKind::Heading {
+        ui.title.set_subtitle(text);
+    }
+    if let Some(mark) = buffer.mark("end") {
+        buffer.move_mark(&mark, &buffer.end_iter());
+        ui.text.scroll_mark_onscreen(&mark);
+    }
+}
+
+fn update_location(app: &App) {
+    let exits = &app.game.exits;
+    for (dir, button) in &app.ui.compass {
+        button.set_sensitive(exits.iter().any(|e| e.direction == *dir));
+    }
+}
+
+fn update_items(shared: &Shared) {
+    let a = shared.borrow();
+    let archive = a.game.archive.clone();
+    fill(
+        &a.ui.carried,
+        &a.game.carried(),
+        &archive,
+        &[("Examine", "examine"), ("Drop", "drop"), ("Wear", "wear")],
+    );
+    fill(
+        &a.ui.worn,
+        &a.game.worn(),
+        &archive,
+        &[("Examine", "examine"), ("Take Off", "remove")],
+    );
+    fill(
+        &a.ui.here,
+        &a.game.here(),
+        &archive,
+        &[
+            ("Examine", "examine"),
+            ("Take", "get"),
+            ("Talk To", "talk to"),
+        ],
+    );
+    let title = if a.game.room_title.is_empty() {
+        "Here".to_string()
+    } else {
+        a.game.room_title.clone()
+    };
+    a.ui.here_title.set_label(&title);
+}
+
+fn fill(list: &gtk::ListBox, items: &[Item], archive: &wl_data::Archive, verbs: &[(&str, &str)]) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    for item in items {
+        let name = item.name.clone();
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&capitalise(&name)))
+            .activatable(true)
+            .build();
+        row.set_action_name(Some("win.command"));
+        row.set_action_target_value(Some(&format!("examine {name}").to_variant()));
+        row.set_tooltip_text(Some(&format!("Examine the {name}")));
+
+        let area = gtk::DrawingArea::builder()
+            .content_width(36)
+            .content_height(36)
+            .valign(gtk::Align::Center)
+            .build();
+        if let Some(b) = icon::object_icon(archive, item.id) {
+            let b = draw::unframed(&b);
+            area.set_draw_func(move |area, cr, w, h| {
+                let scale = ((w.min(h) as f64) / b.width.max(b.height) as f64)
+                    .floor()
+                    .max(1.0);
+                let x = (w as f64 - b.width as f64 * scale) / 2.0;
+                let y = (h as f64 - b.height as f64 * scale) / 2.0;
+                draw::bitmap(cr, &b, x.round(), y.round(), scale, &area.color());
+            });
+        }
+        row.add_prefix(&area);
+
+        let menu = gio::Menu::new();
+        for (label, verb) in verbs {
+            let mi = gio::MenuItem::new(Some(label), None);
+            mi.set_action_and_target_value(
+                Some("win.command"),
+                Some(&format!("{verb} {name}").to_variant()),
+            );
+            menu.append_item(&mi);
+        }
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .build();
+        more.add_css_class("flat");
+        more.set_tooltip_text(Some("Actions"));
+        row.add_suffix(&more);
+        list.append(&row);
+    }
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn toast(ui: &Ui, text: &str) {
+    ui.toasts.add_toast(adw::Toast::new(text));
+}
+
+fn show_map(shared: &Shared) {
+    let a = shared.borrow();
+    match &a.game.map {
+        Some(m) => map::show(
+            &a.ui.window,
+            m.clone(),
+            a.game.archive.clone(),
+            &a.game.visited,
+            a.game.room,
+        ),
+        None => toast(&a.ui, "The map data could not be read."),
+    }
+}
+
+// ----------------------------------------------------------------------
+// Saving and restoring
+
+fn save_dialog(shared: &Shared, bytes: Vec<u8>) {
+    let window = shared.borrow().ui.window.clone();
+    let dialog = gtk::FileDialog::builder()
+        .title("Save Game")
+        .modal(true)
+        .initial_name("wonderland.sav")
+        .build();
+    let s = shared.clone();
+    dialog.save(Some(&window), gio::Cancellable::NONE, move |res| {
+        let ok = match res {
+            Ok(file) => match file.path() {
+                Some(p) => write_save(&p, &bytes)
+                    .map_err(|e| toast(&s.borrow().ui, &e))
+                    .is_ok(),
+                None => false,
+            },
+            Err(_) => false,
+        };
+        s.borrow_mut().game.save_done(ok);
+        s.borrow_mut().waiting = Wait::Busy;
+        pump(&s);
+    });
+}
+
+fn write_save(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+    std::fs::write(path, bytes).map_err(|e| format!("Could not save: {e}"))
+}
+
+fn load_dialog(shared: &Shared, size: usize) {
+    let window = shared.borrow().ui.window.clone();
+    let dialog = gtk::FileDialog::builder()
+        .title("Restore Game")
+        .modal(true)
+        .build();
+    let s = shared.clone();
+    dialog.open(Some(&window), gio::Cancellable::NONE, move |res| {
+        let data = res
+            .ok()
+            .and_then(|f| f.path())
+            .and_then(|p| std::fs::read(p).ok());
+        let data = match data {
+            Some(d) if d.len() == size => Some(d),
+            Some(_) => {
+                toast(
+                    &s.borrow().ui,
+                    "That file is not a saved game of this story.",
+                );
+                None
+            }
+            None => None,
+        };
+        s.borrow_mut().game.load_done(data.as_deref());
+        s.borrow_mut().waiting = Wait::Busy;
+        pump(&s);
+    });
+}
+
+// ----------------------------------------------------------------------
+// Debugging aids
+
+fn run_script(shared: &Shared) {
+    let next = shared.borrow_mut().script.pop_front();
+    match next {
+        Some(cmd) if cmd == "#map" => {
+            show_map(shared);
+            run_script(shared);
+        }
+        Some(cmd) => {
+            let s = shared.clone();
+            glib::idle_add_local_once(move || send(&s, &cmd));
+        }
+        None => {
+            if let Ok(path) = std::env::var("WONDERLAND_SNAPSHOT") {
+                let window = shared.borrow().ui.window.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                    snapshot(&window, &path);
+                    if let Some(app) = window.application() {
+                        app.quit();
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn snapshot(window: &adw::ApplicationWindow, path: &str) {
+    // An open dialog (such as the map) is drawn above the content.
+    let content = match window.visible_dialog() {
+        Some(d) => d.upcast::<gtk::Widget>(),
+        None => match window.content() {
+            Some(c) => c,
+            None => return,
+        },
+    };
+    let paintable = gtk::WidgetPaintable::new(Some(&content));
+    let (w, h) = (content.width() as f64, content.height() as f64);
+    let snap = gtk::Snapshot::new();
+    // The window background is drawn by the window, not its content.
+    let dark = adw::StyleManager::default().is_dark();
+    let bg = gtk::gdk::RGBA::parse(if dark { "#222226" } else { "#fafafb" }).unwrap();
+    snap.append_color(&bg, &gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+    paintable.snapshot(&snap, w, h);
+    let Some(node) = snap.to_node() else {
+        eprintln!(
+            "snapshot: nothing rendered ({w}x{h}, mapped={}, drawable={})",
+            content.is_mapped(),
+            content.is_drawable()
+        );
+        return;
+    };
+    let Some(renderer) = window.native().and_then(|n| n.renderer()) else {
+        eprintln!("snapshot: window has no renderer");
+        return;
+    };
+    let texture = renderer.render_texture(node, None);
+    if let Err(e) = texture.save_to_png(path) {
+        eprintln!("snapshot failed: {e}");
+    }
+}

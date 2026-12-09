@@ -1,0 +1,15 @@
+#!/bin/sh
+# Refuse to commit game data or other binary files. The repository holds
+# source code only; the game's files are copyrighted.
+status=0
+for f in $(git diff --cached --name-only --diff-filter=AM); do
+    case "$f" in
+        *.rs|*.toml|*.md|*.lock|*.desktop|.gitignore|.githooks/*) ;;
+        *) echo "pre-commit: refusing unexpected file type: $f"; status=1 ;;
+    esac
+    if git show ":$f" | grep -qI . ; then :; else
+        [ -s "$f" ] && { echo "pre-commit: refusing binary file: $f"; status=1; }
+    fi
+done
+[ $status -ne 0 ] && echo "If this file really is source code, extend .githooks/pre-commit."
+exit $status

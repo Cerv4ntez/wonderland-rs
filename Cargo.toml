@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/wl-data", "crates/wl-vm", "crates/wl-extract", "crates/wl-play", "crates/wonderland"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"

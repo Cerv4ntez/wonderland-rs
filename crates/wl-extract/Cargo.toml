@@ -1,0 +1,11 @@
+[package]
+name = "wl-extract"
+description = "List and dump the contents of the Wonderland resource archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wl-data = { path = "../wl-data" }
+png = "0.17"
+anyhow = "1"

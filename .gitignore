@@ -1,0 +1,24 @@
+/target
+/out
+
+# Never commit the game's data files (copyrighted). The app reads them
+# from the player's own copy at run time.
+*.RSC
+*.rsc
+*.RDF
+*.rdf
+*.EXE
+*.exe
+*.EGA
+*.ega
+*.VGA
+*.vga
+*.mag
+*.gfx
+*.hnt
+*.sav
+PREFS
+/Wonder/
+# Images extracted from the game
+*.png
+*.bin

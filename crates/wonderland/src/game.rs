@@ -1,0 +1,354 @@
+//! A game session without any GUI: drives the VM, tidies its text into
+//! lines, and keeps the state the panels show (room, exits, visited rooms).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wl_data::{Archive, Map, Picture, picture};
+use wl_vm::{Event, Exit, Input, Object, Status, Story, Vm, Window, World};
+
+/// How much to run per main-loop slice. About one move takes 1–2 million.
+const SLICE: usize = 300_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    Normal,
+    /// A room name, printed before its description.
+    Heading,
+    /// What the player typed, echoed back.
+    Command,
+    /// A message from this program, not from the story.
+    Note,
+}
+
+/// What the window has to do after running the story for a while.
+#[derive(Debug, Clone)]
+pub enum Update {
+    Line(String, LineKind),
+    Picture(Option<Rc<Picture>>),
+    /// The room or the exits changed.
+    Location,
+    /// Objects may have moved; refresh the item lists.
+    Items,
+    OpenWindow(Window),
+    Restarted,
+}
+
+/// Why the session stopped running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wait {
+    /// Still busy: call [`Game::pump`] again soon.
+    Busy,
+    Input,
+    Save(Vec<u8>),
+    Load(usize),
+    Ended,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: u16,
+    pub name: String,
+}
+
+pub struct Game {
+    vm: Vm,
+    pub archive: Rc<Archive>,
+    pub map: Option<Rc<Map>>,
+    nouns: Vec<String>,
+    pictures: BTreeMap<String, Rc<Picture>>,
+    /// The story sends a room's picture only on the first visit, so
+    /// remember which picture belongs to which room.
+    room_pictures: BTreeMap<u8, String>,
+
+    pub room: Option<u8>,
+    pub exits: Vec<Exit>,
+    pub visited: BTreeSet<u8>,
+    pub room_title: String,
+
+    partial: String,
+    expect_heading: bool,
+    /// Commands sent by this program whose replies are not shown.
+    hidden: usize,
+    started: bool,
+}
+
+impl Game {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let archive = Archive::open(dir).map_err(|e| e.to_string())?;
+        let story = Story::from_archive(&archive).map_err(|e| e.to_string())?;
+        let map = Map::load(&archive).ok().map(Rc::new);
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as u32)
+            .unwrap_or(1);
+        let vm = Vm::new(story, seed);
+        let nouns = wl_vm::state::dictionary_bank(vm.dictionary(), 6);
+        Ok(Game {
+            vm,
+            archive: Rc::new(archive),
+            map,
+            nouns,
+            pictures: BTreeMap::new(),
+            room_pictures: BTreeMap::new(),
+            room: None,
+            exits: Vec::new(),
+            visited: BTreeSet::new(),
+            room_title: String::new(),
+            partial: String::new(),
+            expect_heading: false,
+            hidden: 0,
+            started: false,
+        })
+    }
+
+    /// Run the story for one slice and collect what changed.
+    pub fn pump(&mut self, out: &mut Vec<Update>) -> Wait {
+        let status = self.vm.run(SLICE);
+        for e in self.vm.take_events() {
+            self.handle(e, out);
+        }
+        match status {
+            Status::Running => Wait::Busy,
+            Status::NeedLine => {
+                self.end_of_output(out);
+                out.push(Update::Items);
+                if !self.started {
+                    // The original front end switched pictures on itself.
+                    self.started = true;
+                    self.send_hidden("graphics");
+                    return Wait::Busy;
+                }
+                if self.hidden > 0 {
+                    self.hidden -= 1;
+                    if self.hidden > 0 {
+                        return Wait::Busy;
+                    }
+                }
+                Wait::Input
+            }
+            Status::Save(b) => Wait::Save(b),
+            Status::Load(n) => Wait::Load(n),
+            Status::Stopped => {
+                self.end_of_output(out);
+                Wait::Ended
+            }
+            Status::Fault(f) => Wait::Failed(f),
+        }
+    }
+
+    fn handle(&mut self, e: Event, out: &mut Vec<Update>) {
+        match e {
+            Event::Text(t) => {
+                if self.hidden == 0 {
+                    self.add_text(&t, out)
+                }
+            }
+            Event::Picture(name) => {
+                if let Some(r) = self.room {
+                    self.room_pictures.insert(r, name.clone());
+                }
+                out.push(Update::Picture(self.picture(&name)));
+            }
+            Event::PictureOff => {}
+            Event::Location { room, exits } => {
+                self.room = Some(room);
+                self.exits = exits;
+                self.visited.insert(room);
+                self.expect_heading = true;
+                let pic = self
+                    .room_pictures
+                    .get(&room)
+                    .cloned()
+                    .and_then(|n| self.picture(&n));
+                out.push(Update::Picture(pic));
+                out.push(Update::Location);
+            }
+            Event::ExitsChanged { room, exits } => {
+                if Some(room) == self.room {
+                    self.exits = exits;
+                    out.push(Update::Location);
+                }
+            }
+            Event::OpenWindow(w) => out.push(Update::OpenWindow(w)),
+            Event::Restarted => {
+                self.visited.clear();
+                self.room = None;
+                self.started = false;
+                out.push(Update::Restarted);
+            }
+            Event::Music(_) | Event::MusicStop | Event::Unknown { .. } => {}
+        }
+    }
+
+    fn picture(&mut self, name: &str) -> Option<Rc<Picture>> {
+        if let Some(p) = self.pictures.get(name) {
+            return Some(p.clone());
+        }
+        let p = Rc::new(picture::load(&self.archive, name).ok()?);
+        self.pictures.insert(name.to_string(), p.clone());
+        Some(p)
+    }
+
+    /// Send what the player typed.
+    pub fn send(&mut self, line: &str, out: &mut Vec<Update>) {
+        out.push(Update::Line(line.to_string(), LineKind::Command));
+        self.vm.send_line(line);
+    }
+
+    /// Send a command whose reply is not shown.
+    pub fn send_hidden(&mut self, line: &str) {
+        self.hidden += 1;
+        self.vm.send_line(line);
+    }
+
+    pub fn undo(&mut self, out: &mut Vec<Update>) {
+        out.push(Update::Line("Undo".into(), LineKind::Command));
+        self.vm.send(Input::Undo);
+    }
+
+    pub fn save_done(&mut self, ok: bool) {
+        self.vm.save_done(ok);
+    }
+
+    pub fn load_done(&mut self, data: Option<&[u8]>) {
+        self.vm.load_done(data);
+    }
+
+    // ------------------------------------------------------------------
+    // Items
+
+    fn name(&self, o: &Object) -> String {
+        self.nouns
+            .get(o.id as usize - 1)
+            .cloned()
+            .unwrap_or_else(|| format!("object {}", o.id))
+    }
+
+    fn items(&self, list: Vec<Object>) -> Vec<Item> {
+        list.iter()
+            .map(|o| Item {
+                id: o.id,
+                name: self.name(o),
+            })
+            .collect()
+    }
+
+    pub fn carried(&self) -> Vec<Item> {
+        self.items(World::new(&self.vm).carried())
+    }
+
+    pub fn worn(&self) -> Vec<Item> {
+        self.items(World::new(&self.vm).worn())
+    }
+
+    pub fn here(&self) -> Vec<Item> {
+        match self.room {
+            Some(r) => self.items(World::new(&self.vm).in_room(r as u16)),
+            None => Vec::new(),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Text
+
+    fn add_text(&mut self, t: &str, out: &mut Vec<Update>) {
+        self.partial.push_str(t);
+        while let Some(i) = self.partial.find('\n') {
+            let line: String = self.partial.drain(..=i).collect();
+            self.add_line(line.trim_end_matches('\n'), out);
+        }
+    }
+
+    fn end_of_output(&mut self, out: &mut Vec<Update>) {
+        let rest = std::mem::take(&mut self.partial);
+        self.add_line(&rest, out);
+    }
+
+    fn add_line(&mut self, raw: &str, out: &mut Vec<Update>) {
+        let text = tidy(raw);
+        if text.is_empty() || text == ">" {
+            return;
+        }
+        let text = text.strip_prefix("> ").unwrap_or(&text).to_string();
+        let heading = (self.expect_heading || looks_like_heading(raw)) && is_title(&text);
+        self.expect_heading = false;
+        if heading {
+            self.room_title = text.clone();
+        }
+        out.push(Update::Line(
+            text,
+            if heading {
+                LineKind::Heading
+            } else {
+                LineKind::Normal
+            },
+        ));
+    }
+}
+
+/// Collapse runs of spaces and drop spaces before punctuation; the
+/// story's text was laid out for a different renderer.
+pub fn tidy(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        // The prompt is "> " followed by a backspace.
+        if c == '\x08' {
+            out.pop();
+            continue;
+        }
+        if c.is_control() {
+            continue;
+        }
+        if c == ' ' && out.ends_with(' ') {
+            continue;
+        }
+        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?')
+            && out.ends_with(' ')
+            && !out.trim().is_empty()
+        {
+            out.pop();
+        }
+        out.push(c);
+    }
+    out.trim().to_string()
+}
+
+/// Room names are printed on a line of their own, ending in a space.
+fn looks_like_heading(raw: &str) -> bool {
+    raw.ends_with(' ') && !raw.trim().is_empty()
+}
+
+fn is_title(t: &str) -> bool {
+    t.len() <= 40
+        && t.chars().next().is_some_and(|c| c.is_uppercase())
+        && !t.ends_with(['.', '!', '?', ',', ':', '"', '\''])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tidies_spacing() {
+        assert_eq!(
+            tidy("You see a box ."),
+            "You see a box."
+        );
+        assert_eq!(
+            tidy("a red cup,    and a spoon."),
+            "a red cup, and a spoon."
+        );
+        assert_eq!(tidy("Old Hall "), "Old Hall");
+        assert_eq!(tidy("> \x08"), ">");
+    }
+
+    #[test]
+    fn spots_headings() {
+        assert!(looks_like_heading("Old Hall ") && is_title("Old Hall"));
+        assert!(!is_title("You are in an old hall."));
+    }
+}

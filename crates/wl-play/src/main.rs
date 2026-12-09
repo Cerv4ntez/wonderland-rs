@@ -1,0 +1,118 @@
+//! wl-play <game-dir>: play in the terminal. Lines starting with `#` are
+//! commands for this front end: `#undo`, `#quit`.
+//!
+//! Saved games go to `wonderland-<n>.sav` in the current folder.
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use wl_data::Archive;
+use wl_vm::{Event, Input, Status, Story, Vm};
+
+fn main() -> Result<()> {
+    let Some(dir) = std::env::args().nth(1).map(PathBuf::from) else {
+        bail!("usage: wl-play <game-dir>");
+    };
+    let archive = Archive::open(&dir).context("opening game data")?;
+    let story = Story::from_archive(&archive)?;
+    let seed = match std::env::var("WL_SEED") {
+        Ok(s) => s.parse().context("WL_SEED must be a number")?,
+        Err(_) => SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as u32,
+    };
+    let mut vm = Vm::new(story, seed);
+    let stdin = std::io::stdin();
+    let mut lines = stdin.lock().lines();
+    let mut out = std::io::stdout();
+    let mut room = 0u16;
+
+    loop {
+        let status = vm.run(100_000);
+        for e in vm.take_events() {
+            if let Event::Location { room: r, .. } = &e {
+                room = *r as u16;
+            }
+            match e {
+                Event::Text(t) => print!("{t}"),
+                other => print!("\n[{other:?}]\n"),
+            }
+        }
+        out.flush()?;
+        match status {
+            Status::Running => {}
+            Status::NeedLine => {
+                let Some(line) = lines.next().transpose()? else {
+                    break;
+                };
+                match line.trim() {
+                    "#quit" => break,
+                    "#undo" => vm.send(Input::Undo),
+                    "#objects" => {
+                        dump_objects(&vm, room);
+                        vm.send_line("");
+                    }
+                    l => {
+                        if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            println!("{l}");
+                        }
+                        vm.send_line(l)
+                    }
+                }
+            }
+            Status::Save(bytes) => {
+                let path = next_free_save();
+                let ok = std::fs::write(&path, &bytes).is_ok();
+                println!(
+                    "[saved {} bytes to {}: {}]",
+                    bytes.len(),
+                    path.display(),
+                    if ok { "ok" } else { "failed" }
+                );
+                vm.save_done(ok);
+            }
+            Status::Load(size) => {
+                print!("[load which file? ] ");
+                out.flush()?;
+                let name = lines.next().transpose()?.unwrap_or_default();
+                let data = std::fs::read(name.trim()).ok();
+                vm.load_done(data.as_deref().filter(|d| d.len() == size));
+            }
+            Status::Stopped => {
+                println!("\n[the story has ended]");
+                break;
+            }
+            Status::Fault(f) => bail!(
+                "emulation fault after {} instructions: {f}",
+                vm.instruction_count()
+            ),
+        }
+    }
+    Ok(())
+}
+
+fn next_free_save() -> PathBuf {
+    (1..)
+        .map(|n| PathBuf::from(format!("wonderland-{n}.sav")))
+        .find(|p| !p.exists())
+        .unwrap()
+}
+
+/// Debug: list what the player carries, wears, and sees here.
+fn dump_objects(vm: &Vm, room: u16) {
+    let nouns = wl_vm::state::dictionary_bank(vm.dictionary(), 6);
+    let name = |o: &wl_vm::Object| nouns.get(o.id as usize - 1).cloned().unwrap_or_default();
+    let w = wl_vm::World::new(vm);
+    println!("[{} objects]", w.count());
+    for (label, list) in [
+        ("carried", w.carried()),
+        ("worn", w.worn()),
+        ("here", w.in_room(room)),
+    ] {
+        let names: Vec<String> = list
+            .iter()
+            .map(|o| format!("{} ({})", name(o), o.id))
+            .collect();
+        println!("[{label}: {}]", names.join(", "));
+    }
+}

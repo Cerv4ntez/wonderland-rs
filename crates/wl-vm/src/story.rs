@@ -1,0 +1,96 @@
+//! The story program and its tables, taken from the resource archive.
+//!
+//! Magnetic's XtractMW turns these into a `.mag` file; here they are used
+//! directly. The constants are XtractMW's for "Wonderland 1.21 (MS-DOS)".
+
+use wl_data::{Archive, Kind};
+
+#[derive(Clone)]
+pub struct Story {
+    /// The 68000 program and its data: the VM's whole memory.
+    pub code: Vec<u8>,
+    /// Compressed strings followed by the decoding table (`text` + `index`).
+    pub strings: Vec<u8>,
+    /// Offset in `strings` where the decoding table starts.
+    pub decode_table: usize,
+    /// String numbers from the table's split point on are offset by this.
+    pub string_split: u32,
+    /// The dictionary (`wtab`).
+    pub dict: Vec<u8>,
+    /// Bytes of memory that make up the game state (saved for undo/restart).
+    pub undo_size: usize,
+    /// Undo snapshots are taken whenever execution reaches this address.
+    pub undo_pc: u32,
+}
+
+struct Layout {
+    code: (&'static str, usize),
+    text: (&'static str, usize),
+    index: (&'static str, usize),
+    dict: (&'static str, usize),
+    string_split: u32,
+    undo_size: usize,
+    undo_pc: u32,
+    /// Offset of the manual-lookup check; patched to RTS.
+    protection: usize,
+}
+
+const WONDERLAND_1_21: Layout = Layout {
+    code: ("code", 0x1523C),
+    text: ("text", 0x13C2C),
+    index: ("index", 0x103A),
+    dict: ("wtab", 0x2FA0),
+    string_split: 0x10000,
+    undo_size: 0x3900,
+    undo_pc: 0x75F2,
+    protection: 0x06778,
+};
+
+#[derive(Debug)]
+pub struct StoryError(pub String);
+
+impl std::fmt::Display for StoryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoryError {}
+
+impl Story {
+    pub fn from_archive(archive: &Archive) -> Result<Self, StoryError> {
+        let l = &WONDERLAND_1_21;
+        let get = |(name, len): (&str, usize)| -> Result<Vec<u8>, StoryError> {
+            let e = archive
+                .find(Kind::Data, name)
+                .find(|e| e.len == len)
+                .ok_or_else(|| {
+                    StoryError(format!(
+                        "story entry '{name}' ({len} bytes) not found: only Wonderland 1.21 for MS-DOS is supported"
+                    ))
+                })?;
+            Ok(archive.bytes(e).to_vec())
+        };
+        let mut code = get(l.code)?;
+        let text = get(l.text)?;
+        let index = get(l.index)?;
+        let dict = get(l.dict)?;
+
+        // Skip the manual lookup ("copy protection"): make the check return.
+        code[l.protection] = 0x4e;
+        code[l.protection + 1] = 0x75;
+
+        let decode_table = text.len();
+        let mut strings = text;
+        strings.extend_from_slice(&index);
+        Ok(Story {
+            code,
+            strings,
+            decode_table,
+            string_split: l.string_split,
+            dict,
+            undo_size: l.undo_size,
+            undo_pc: l.undo_pc,
+        })
+    }
+}
