@@ -134,8 +134,13 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         last_score: None,
     }));
     {
-        let a = shared.borrow();
-        a.ui.smooth.set(a.settings.borrow().smooth_pictures);
+        let mut a = shared.borrow_mut();
+        let (smooth, verbose) = {
+            let s = a.settings.borrow();
+            (s.smooth_pictures, s.verbose)
+        };
+        a.ui.smooth.set(smooth);
+        a.game.verbose = verbose;
     }
     connect(&shared);
     shared.borrow().ui.window.present();
@@ -1140,6 +1145,24 @@ fn show_preferences(shared: &Shared) {
     };
     let s = shared.clone();
     settings::show(&window, settings, available, move |new| {
+        // Tell the story at once if the description mode changed.
+        let switch = {
+            let mut a = s.borrow_mut();
+            let changed = a.game.verbose != new.verbose;
+            a.game.verbose = new.verbose;
+            if changed && a.waiting == Wait::Input {
+                a.game
+                    .send_hidden(if new.verbose { "verbose" } else { "brief" });
+                a.waiting = Wait::Busy;
+                a.ui.entry.set_sensitive(false);
+                true
+            } else {
+                false
+            }
+        };
+        if switch {
+            pump(&s);
+        }
         let a = s.borrow();
         if a.ui.smooth.replace(new.smooth_pictures) != new.smooth_pictures {
             a.ui.picture_area.queue_draw();

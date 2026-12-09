@@ -33,7 +33,8 @@ in yellow: click one to examine it or go there. The score is shown in the header
 Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
 `~/.local/share/soundfonts`, or named by `WONDERLAND_SOUNDFONT`).
-Preferences (story font and size, picture scaling, animations, music) are
+Preferences (story font and size, full room descriptions on every visit,
+picture scaling, animations, music) are
 kept in `~/.config/wonderland-rs/settings`.
 
 ## Game files

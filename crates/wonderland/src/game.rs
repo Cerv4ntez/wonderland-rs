@@ -81,6 +81,11 @@ pub struct Game {
     expect_heading: bool,
     /// Commands sent by this program whose replies are not shown.
     hidden: usize,
+    /// Commands to send by this program, one after the other, before the
+    /// player gets the prompt.
+    pending: std::collections::VecDeque<String>,
+    /// Ask for full room descriptions on every visit, not just the first.
+    pub verbose: bool,
     started: bool,
 }
 
@@ -113,6 +118,8 @@ impl Game {
             partial: String::new(),
             expect_heading: false,
             hidden: 0,
+            pending: Default::default(),
+            verbose: true,
             started: false,
         })
     }
@@ -131,14 +138,15 @@ impl Game {
                 if !self.started {
                     // The original front end switched pictures on itself.
                     self.started = true;
-                    self.send_hidden("graphics");
-                    return Wait::Busy;
-                }
-                if self.hidden > 0 {
-                    self.hidden -= 1;
-                    if self.hidden > 0 {
-                        return Wait::Busy;
+                    self.pending.push_back("graphics".into());
+                    if self.verbose {
+                        self.pending.push_back("verbose".into());
                     }
+                }
+                self.hidden = self.hidden.saturating_sub(1);
+                if let Some(cmd) = self.pending.pop_front() {
+                    self.send_hidden(&cmd);
+                    return Wait::Busy;
                 }
                 Wait::Input
             }
@@ -243,6 +251,10 @@ impl Game {
 
     pub fn load_done(&mut self, data: Option<&[u8]>) {
         self.vm.load_done(data);
+        // A saved game brings back the description mode it was saved in.
+        if data.is_some() && self.verbose {
+            self.pending.push_back("verbose".into());
+        }
     }
 
     // ------------------------------------------------------------------

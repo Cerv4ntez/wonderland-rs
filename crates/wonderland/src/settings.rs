@@ -16,6 +16,8 @@ pub struct Settings {
     pub text_size: f64,
     /// Smooth (rather than pixel-sharp) scaling of pictures.
     pub smooth_pictures: bool,
+    /// Full room descriptions on every visit ("verbose").
+    pub verbose: bool,
     /// Play the animations some pictures have.
     pub animations: bool,
     pub music: bool,
@@ -29,6 +31,7 @@ impl Default for Settings {
             font: String::new(),
             text_size: 112.0,
             smooth_pictures: false,
+            verbose: true,
             animations: true,
             music: true,
             volume: 0.6,
@@ -58,6 +61,7 @@ impl Settings {
                 "text-size" => s.text_size = v.parse().unwrap_or(s.text_size).clamp(60.0, 250.0),
                 "smooth-pictures" => s.smooth_pictures = v == "true",
                 "animations" => s.animations = v == "true",
+                "verbose" => s.verbose = v == "true",
                 "music" => s.music = v == "true",
                 "volume" => s.volume = v.parse().unwrap_or(s.volume).clamp(0.0, 1.0),
                 _ => {}
@@ -72,11 +76,12 @@ impl Settings {
             let _ = std::fs::create_dir_all(d);
         }
         let text = format!(
-            "font={}\ntext-size={}\nsmooth-pictures={}\nanimations={}\nmusic={}\nvolume={}\n",
+            "font={}\ntext-size={}\nsmooth-pictures={}\nanimations={}\nverbose={}\nmusic={}\nvolume={}\n",
             self.font.replace('\n', " "),
             self.text_size,
             self.smooth_pictures,
             self.animations,
+            self.verbose,
             self.music,
             self.volume
         );
@@ -222,6 +227,19 @@ pub fn show(
         });
     }
     text.add(&size);
+    let verbose = adw::SwitchRow::builder()
+        .title("Full Room Descriptions")
+        .subtitle("Describe a room on every visit, not only the first")
+        .active(current.verbose)
+        .build();
+    {
+        let u = update.clone();
+        verbose.connect_active_notify(move |r| {
+            let v = r.is_active();
+            u(&|s| s.verbose = v);
+        });
+    }
+    text.add(&verbose);
     page.add(&text);
 
     // ---- pictures
