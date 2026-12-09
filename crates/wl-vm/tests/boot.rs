@@ -84,3 +84,17 @@ fn undo_takes_back_a_move() {
         .collect();
     assert!(text.contains("Previous turn undone"), "{text}");
 }
+
+#[test]
+fn tells_what_can_be_examined_without_changing_the_game() {
+    let Some(mut vm) = vm() else { return };
+    until_input(&mut vm);
+    vm.send_line("sw");
+    until_input(&mut vm);
+    let before = vm.memory().to_vec();
+    // The country lane has a stile; the river is back at the bank.
+    assert!(vm.can_examine("stile"));
+    assert!(!vm.can_examine("river"));
+    assert!(!vm.can_examine("xyzzy"));
+    assert_eq!(vm.memory(), &before[..]);
+}

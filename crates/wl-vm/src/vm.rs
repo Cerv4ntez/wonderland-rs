@@ -177,14 +177,17 @@ fn align(l: Loc, size: u8) -> Loc {
     }
 }
 
+#[derive(Clone)]
 enum Pending {
     None,
     Save,
     Load { addr: u32, size: usize },
 }
 
+#[derive(Clone)]
 pub struct Vm {
-    story: Story,
+    /// Shared, so that a copy of the machine (see [`Vm::probe`]) is cheap.
+    story: std::sync::Arc<Story>,
     mem: Vec<u8>,
     regs: [u8; 64],
     tmp: [u8; 4],
@@ -235,6 +238,8 @@ pub struct Vm {
     fault: Option<String>,
     events: Vec<Event>,
     text: String,
+    /// Numbers of the messages printed since the last input.
+    printed: Vec<u16>,
 }
 
 const UNDO_OK: &str = "\n[Previous turn undone.]";
@@ -246,7 +251,7 @@ impl Vm {
         let restart = mem[..story.undo_size].to_vec();
         let undo = [vec![0; story.undo_size], vec![0; story.undo_size]];
         let mut vm = Vm {
-            story,
+            story: std::sync::Arc::new(story),
             mem,
             regs: [0; 64],
             tmp: [0; 4],
@@ -291,6 +296,7 @@ impl Vm {
             fault: None,
             events: Vec::new(),
             text: String::new(),
+            printed: Vec::new(),
         };
         vm.reset_cpu();
         vm
@@ -344,6 +350,7 @@ impl Vm {
     }
 
     pub fn send(&mut self, input: Input) {
+        self.printed.clear();
         match input {
             Input::Line(s) => {
                 self.input
@@ -352,6 +359,47 @@ impl Vm {
             }
             Input::Undo => self.undo_requested = true,
         }
+    }
+
+    /// Numbers of the story's messages printed since the last input.
+    pub fn printed(&self) -> &[u16] {
+        &self.printed
+    }
+
+    /// Try `line` on a copy of the machine, leaving this one as it is:
+    /// what the story would print, and the numbers of its messages.
+    /// `None` if the copy does not come back to the prompt soon, or wants
+    /// to save, load or stop.
+    pub fn probe(&self, line: &str) -> Option<(String, Vec<u16>)> {
+        let mut copy = self.clone();
+        copy.events.clear();
+        copy.text.clear();
+        copy.send_line(line);
+        for _ in 0..50 {
+            match copy.run(100_000) {
+                Status::Running => {}
+                Status::NeedLine => {
+                    let text = copy
+                        .take_events()
+                        .into_iter()
+                        .filter_map(|e| match e {
+                            Event::Text(t) => Some(t),
+                            _ => None,
+                        })
+                        .collect();
+                    return Some((text, copy.printed));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether "examine `word`" would describe something, tried on a copy
+    /// of the machine.
+    pub fn can_examine(&self, word: &str) -> bool {
+        self.probe(&format!("examine {word}"))
+            .is_some_and(|(_, printed)| !printed.iter().any(|m| self.story.refusals.contains(m)))
     }
 
     pub fn send_line(&mut self, line: &str) {
@@ -632,6 +680,7 @@ impl Vm {
         let (mut offset, mut mask);
         if !self.cflag {
             let ptr = self.read_reg(0, 1) as u16;
+            self.printed.push(ptr);
             if ptr == 0 {
                 offset = 0;
             } else {
@@ -1611,7 +1660,7 @@ impl Vm {
             14 => {
                 let at = self.read_reg(9, 1) as usize;
                 let v = self.read_reg(1, 0) as u8;
-                if let Some(b) = self.story.dict.get_mut(at) {
+                if let Some(b) = std::sync::Arc::make_mut(&mut self.story).dict.get_mut(at) {
                     *b = v;
                 }
             }

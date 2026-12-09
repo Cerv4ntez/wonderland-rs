@@ -27,8 +27,8 @@ Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
 F1 hints, F9 sidebar, Ctrl+, preferences; Up and Down in the command
 line step through the commands typed so far. Items in the sidebar can be
 clicked to examine them; their menu offers other actions. In the text
-since arriving in a room, the things at hand and the ways out are shown
-in yellow: click one to examine it or go there. The score is shown in the header bar.
+since arriving in a room, the things at hand (scenery included) and the
+ways out are shown in yellow: click one to examine it or go there. The score is shown in the header bar.
 
 Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
@@ -100,6 +100,10 @@ the data. Details are in the doc comments of the named files.
 - **Score**: a big-endian word at 0x0C20 in story memory (found by
   watching memory as the score changes, and checked by changing it and
   asking the story for the score).
+- **What can be examined**: the app tries "examine <word>" for the words
+  of the text on a copy of the machine (`Vm::probe`) and keeps the words
+  the parser does not turn down. The refusals are told apart by the
+  number of the message the story prints (`Story::refusals`).
 - **Animations** (`wl-data/src/animation.rs`): after the picture's
   bitstream come frames coded like the picture itself (with the same
   Huffman tree) and each with a transparent colour, then position tables

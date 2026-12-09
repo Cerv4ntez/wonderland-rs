@@ -25,6 +25,9 @@ pub struct Story {
     pub score: usize,
     /// The most the score can reach, as the story itself reports it.
     pub max_score: u16,
+    /// Messages with which the parser turns a command down (not
+    /// understood, not here, too far away, …), by number.
+    pub refusals: &'static [u16],
 }
 
 struct Layout {
@@ -39,6 +42,7 @@ struct Layout {
     protection: usize,
     score: usize,
     max_score: u16,
+    refusals: &'static [u16],
 }
 
 const WONDERLAND_1_21: Layout = Layout {
@@ -54,6 +58,9 @@ const WONDERLAND_1_21: Layout = Layout {
     // reads the same word.
     score: 0x0C20,
     max_score: 501,
+    // Found by trying "examine <word>" with words that name nothing at
+    // hand, and noting the message numbers of the replies.
+    refusals: &[605, 634, 792, 932, 944, 1029, 1097],
 };
 
 #[derive(Debug)]
@@ -103,6 +110,7 @@ impl Story {
             undo_pc: l.undo_pc,
             score: l.score,
             max_score: l.max_score,
+            refusals: l.refusals,
         })
     }
 }

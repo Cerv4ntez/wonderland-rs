@@ -64,6 +64,22 @@ fn main() -> Result<()> {
                         }
                         vm.send_line("");
                     }
+                    l if l.starts_with("#probe ") => {
+                        // Debugging: try commands on a copy of the game.
+                        let t0 = std::time::Instant::now();
+                        let n = l[7..].split(',').filter_map(|c| vm.probe(c.trim())).count();
+                        println!("[{n} probes in {:?}]", t0.elapsed());
+                        for cmd in l[7..].split(',') {
+                            if let Some((text, ids)) = vm.probe(cmd.trim()) {
+                                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                                println!(
+                                    "[probe {cmd}: {ids:?} {}]",
+                                    text.chars().take(60).collect::<String>()
+                                );
+                            }
+                        }
+                        vm.send_line("");
+                    }
                     "#objects" => {
                         dump_objects(&vm, room);
                         vm.send_line("");
@@ -142,5 +158,36 @@ fn dump_objects(vm: &Vm, room: u16) {
             .map(|o| format!("{} ({})", name(o), o.id))
             .collect();
         println!("[{label}: {}]", names.join(", "));
+    }
+    // Everything whose parent is this room, listed or not.
+    let all: Vec<String> = w
+        .objects()
+        .filter(|o| o.parent == room && o.id != room)
+        .map(|o| {
+            format!(
+                "{} ({}, flags {:#04x}{})",
+                name(&o),
+                o.id,
+                o.flags,
+                if o.unlisted { ", unlisted" } else { "" }
+            )
+        })
+        .collect();
+    println!("[in room: {}]", all.join(", "));
+    if let Ok(words) = std::env::var("WL_FIND") {
+        // Debugging: property records of the objects named.
+        for (i, n) in nouns.iter().enumerate() {
+            if words.split(',').any(|w| w.eq_ignore_ascii_case(n)) {
+                let id = i as u16 + 1;
+                if let Some(o) = w.object(id) {
+                    let at = vm.properties() as usize + 14 * id as usize;
+                    let rec = &vm.memory()[at..at + 14];
+                    println!(
+                        "[{n} ({id}): parent {}, flags {:#04x}, record {:02x?}]",
+                        o.parent, o.flags, rec
+                    );
+                }
+            }
+        }
     }
 }

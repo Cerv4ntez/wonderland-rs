@@ -1047,7 +1047,25 @@ fn update_links(shared: &Shared) {
             targets.insert(word, cmd.to_string());
         }
     }
-    links::mark(&a.ui.text.buffer(), a.room_start, &targets);
+    // Other things the text names that are at hand, such as scenery: ask
+    // the story, on a copy of it.
+    let buffer = a.ui.text.buffer();
+    let since = buffer.text(
+        &buffer.iter_at_offset(a.room_start),
+        &buffer.end_iter(),
+        false,
+    );
+    let mut tried = std::collections::HashSet::new();
+    for word in since.split(|c: char| !c.is_alphabetic()) {
+        let word = word.to_lowercase();
+        if word.len() < 3 || targets.contains_key(&word) || !tried.insert(word.clone()) {
+            continue;
+        }
+        if a.game.can_examine(&word) {
+            targets.insert(word.clone(), format!("examine {word}"));
+        }
+    }
+    links::mark(&buffer, a.room_start, &targets);
     *a.targets.borrow_mut() = targets;
 }
 

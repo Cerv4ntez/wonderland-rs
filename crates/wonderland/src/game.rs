@@ -244,6 +244,16 @@ impl Game {
         self.vm.save_done(ok);
     }
 
+    /// Whether the player could examine `word` now (asked of a copy of
+    /// the story, so nothing changes). Not the room itself, which would
+    /// only describe it again.
+    pub fn can_examine(&self, word: &str) -> bool {
+        let room_noun = self
+            .room
+            .and_then(|r| self.nouns.get((r as usize).checked_sub(1)?));
+        room_noun.is_none_or(|n| !n.eq_ignore_ascii_case(word)) && self.vm.can_examine(word)
+    }
+
     /// The score, and the most the story says it can reach.
     pub fn score(&self) -> (u16, u16) {
         self.vm.score()
