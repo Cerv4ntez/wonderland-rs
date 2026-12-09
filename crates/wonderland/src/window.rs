@@ -1038,13 +1038,13 @@ fn update_links(shared: &Shared) {
         {
             targets
                 .entry(item.noun.to_lowercase())
-                .or_insert(format!("examine {}", item.name));
+                .or_insert((format!("examine {}", item.name), links::Kind::Thing));
         }
     }
     for exit in &a.game.exits {
         let cmd = exit.direction.command();
         for word in links::direction_words(cmd) {
-            targets.insert(word, cmd.to_string());
+            targets.insert(word, (cmd.to_string(), links::Kind::Thing));
         }
     }
     // Other things the text names that are at hand, such as scenery: ask
@@ -1062,7 +1062,10 @@ fn update_links(shared: &Shared) {
             continue;
         }
         if a.game.can_examine(&word) {
-            targets.insert(word.clone(), format!("examine {word}"));
+            targets.insert(
+                word.clone(),
+                (format!("examine {word}"), links::Kind::Scenery),
+            );
         }
     }
     links::mark(&buffer, a.room_start, &targets);

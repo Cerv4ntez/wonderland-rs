@@ -1,14 +1,35 @@
 //! Words in the story text that can be clicked: things that are here
-//! (to examine them) and the directions one can go.
+//! and the directions one can go (yellow), and the room's details, its
+//! scenery (blue).
 
 use std::collections::HashMap;
 
 use adw::prelude::*;
 
+/// Text tag of items and ways out.
 pub const TAG: &str = "link";
+/// Text tag of the room's details.
+pub const SCENERY_TAG: &str = "scenery";
 
-/// What clicking a word does.
-pub type Targets = HashMap<String, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Something in the item lists, or a way out.
+    Thing,
+    /// Part of the room that can be looked at.
+    Scenery,
+}
+
+impl Kind {
+    fn tag(self) -> &'static str {
+        match self {
+            Kind::Thing => TAG,
+            Kind::Scenery => SCENERY_TAG,
+        }
+    }
+}
+
+/// What clicking a word does, and how it is shown.
+pub type Targets = HashMap<String, (String, Kind)>;
 
 /// Style the link tag and make linked words clickable; `activate` gets
 /// the command of the word clicked.
@@ -17,16 +38,22 @@ pub fn setup(
     targets: std::rc::Rc<std::cell::RefCell<Targets>>,
     activate: impl Fn(String) + 'static,
 ) {
-    let tag = gtk::TextTag::builder().name(TAG).weight(600).build();
-    // Yellow, darker on a light background so it stays readable.
+    // Yellow and a light blue (not the blue of the player's commands),
+    // darker on a light background so they stay readable.
     let style = adw::StyleManager::default();
-    let colour = |dark: bool| if dark { "#f6d32d" } else { "#9c6e03" };
-    tag.set_foreground(Some(colour(style.is_dark())));
-    {
-        let tag = tag.clone();
-        style.connect_dark_notify(move |s| tag.set_foreground(Some(colour(s.is_dark()))));
+    for (name, dark, light) in [
+        (TAG, "#f6d32d", "#9c6e03"),
+        (SCENERY_TAG, "#99c1f1", "#1a5fb4"),
+    ] {
+        let tag = gtk::TextTag::builder().name(name).weight(600).build();
+        let colour = move |is_dark: bool| if is_dark { dark } else { light };
+        tag.set_foreground(Some(colour(style.is_dark())));
+        {
+            let tag = tag.clone();
+            style.connect_dark_notify(move |s| tag.set_foreground(Some(colour(s.is_dark()))));
+        }
+        text.buffer().tag_table().add(&tag);
     }
-    text.buffer().tag_table().add(&tag);
 
     let click = gtk::GestureClick::builder().button(1).build();
     let view = text.clone();
@@ -37,7 +64,7 @@ pub fn setup(
         let Some(word) = word_at(&view, x, y) else {
             return;
         };
-        let cmd = target(&targets.borrow(), &word).cloned();
+        let cmd = target(&targets.borrow(), &word).map(|t| t.0.clone());
         if let Some(cmd) = cmd {
             activate(cmd);
         }
@@ -58,7 +85,7 @@ pub fn setup(
 }
 
 /// What `word` does, also when it is a plural ("trees").
-fn target<'a>(targets: &'a Targets, word: &str) -> Option<&'a String> {
+fn target<'a>(targets: &'a Targets, word: &str) -> Option<&'a (String, Kind)> {
     let word = word.to_lowercase();
     targets.get(&word).or_else(|| {
         let stem = word
@@ -73,10 +100,11 @@ fn target<'a>(targets: &'a Targets, word: &str) -> Option<&'a String> {
 fn word_at(view: &gtk::TextView, x: f64, y: f64) -> Option<String> {
     let (bx, by) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
     let iter = view.iter_at_location(bx, by)?;
-    let tag = view.buffer().tag_table().lookup(TAG)?;
-    if !iter.has_tag(&tag) {
-        return None;
-    }
+    let table = view.buffer().tag_table();
+    let tag = [TAG, SCENERY_TAG]
+        .iter()
+        .filter_map(|t| table.lookup(t))
+        .find(|t| iter.has_tag(t))?;
     let mut start = iter;
     if !start.starts_tag(Some(&tag)) {
         start.backward_to_tag_toggle(Some(&tag));
@@ -90,10 +118,11 @@ fn word_at(view: &gtk::TextView, x: f64, y: f64) -> Option<String> {
 /// on, leaving out headings and the player's own commands. Earlier links
 /// are taken away: what they named may no longer be at hand.
 pub fn mark(buffer: &gtk::TextBuffer, from: i32, targets: &Targets) {
-    let Some(tag) = buffer.tag_table().lookup(TAG) else {
-        return;
-    };
-    buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+    for name in [TAG, SCENERY_TAG] {
+        if let Some(tag) = buffer.tag_table().lookup(name) {
+            buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+        }
+    }
     let skip: Vec<gtk::TextTag> = ["command", "heading"]
         .iter()
         .filter_map(|t| buffer.tag_table().lookup(t))
@@ -107,8 +136,8 @@ pub fn mark(buffer: &gtk::TextBuffer, from: i32, targets: &Targets) {
             return;
         }
         let b = buffer.iter_at_offset(e);
-        if target(targets, &a.text(&b)).is_some() {
-            buffer.apply_tag(&tag, &a, &b);
+        if let Some((_, kind)) = target(targets, &a.text(&b)) {
+            buffer.apply_tag_by_name(kind.tag(), &a, &b);
         }
     };
     for (at, c) in (from..).zip(text.chars().chain(std::iter::once(' '))) {
