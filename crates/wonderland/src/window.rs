@@ -672,8 +672,23 @@ fn add_line(ui: &Ui, text: &str, kind: LineKind) {
 fn update_location(app: &App) {
     let exits = &app.game.exits;
     for (dir, button) in &app.ui.compass {
-        button.set_sensitive(exits.iter().any(|e| e.direction == *dir));
+        button.set_sensitive(
+            exits
+                .iter()
+                .any(|e| e.direction == *dir && !duplicate(e, exits)),
+        );
     }
+}
+
+/// The story offers "in" and "out" almost everywhere, as other names for
+/// one of the room's ordinary exits ("in" from the river bank is the
+/// same as east). Those are left off the compass; an "in" or "out" that
+/// leads somewhere no other exit does is kept.
+fn duplicate(exit: &wl_vm::Exit, exits: &[wl_vm::Exit]) -> bool {
+    matches!(exit.direction, Direction::In | Direction::Out)
+        && exits
+            .iter()
+            .any(|o| !matches!(o.direction, Direction::In | Direction::Out) && o.room == exit.room)
 }
 
 fn update_items(shared: &Shared) {
