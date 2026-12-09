@@ -25,9 +25,8 @@ pub struct Ui {
     picture: Rc<RefCell<Option<Surface>>>,
     smooth: Rc<std::cell::Cell<bool>>,
     text: gtk::TextView,
-    /// While not 0, the story text keeps scrolling to its end as it
-    /// grows; counts up with every line, see [`add_line`].
-    follow: Rc<std::cell::Cell<u64>>,
+    /// While set, the story text stays scrolled to its very end.
+    follow: Rc<std::cell::Cell<bool>>,
     entry: gtk::Entry,
     undo: gtk::Button,
     score: gtk::Label,
@@ -265,18 +264,7 @@ fn build_ui(app: &adw::Application) -> Ui {
         .vexpand(true)
         .child(&clamp)
         .build();
-    // The text view lays out new text a little at a time, so scrolling to
-    // the end right after adding text stops short. Follow the growing
-    // height instead.
-    let follow = Rc::new(std::cell::Cell::new(1u64));
-    {
-        let follow = follow.clone();
-        scroller.vadjustment().connect_upper_notify(move |adj| {
-            if follow.get() != 0 {
-                adj.set_value(adj.upper() - adj.page_size());
-            }
-        });
-    }
+    let follow = stick_to_end(&scroller, &text);
 
     let entry = gtk::Entry::builder()
         .placeholder_text("What will you do now?")
@@ -586,16 +574,6 @@ fn pump(shared: &Shared) {
                 }
                 update_links(&s);
                 update_score(&s);
-                // Stop following once the new text is laid out, so that
-                // reading back further up is left alone.
-                let follow = s.borrow().ui.follow.clone();
-                let now = follow.get();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
-                    // Unless more text came since.
-                    if follow.get() == now {
-                        follow.set(0);
-                    }
-                });
                 run_script(&s);
             }
             Wait::Save(bytes) => save_dialog(&s, bytes),
@@ -683,10 +661,11 @@ fn add_line(ui: &Ui, text: &str, kind: LineKind) {
     if kind == LineKind::Heading {
         ui.title.set_subtitle(text);
     }
-    ui.follow.set(ui.follow.get().wrapping_add(1).max(1));
-    if let Some(mark) = buffer.mark("end") {
-        buffer.move_mark(&mark, &buffer.end_iter());
-        ui.text.scroll_mark_onscreen(&mark);
+    // New text: back to the end, even if the player had scrolled up.
+    ui.follow.set(true);
+    let adj = ui.text.vadjustment();
+    if let Some(adj) = adj {
+        adj.set_value(adj.upper() - adj.page_size());
     }
 }
 
@@ -899,6 +878,90 @@ fn load_dialog(shared: &Shared, size: usize) {
 
 // ----------------------------------------------------------------------
 // Debugging aids
+
+/// Keep `scroller` at the end of `text` while the returned flag is set.
+///
+/// The text view lays out new text a little at a time, so its height keeps
+/// growing for a while after text is added: scroll down whenever it does.
+/// Scrolling up by hand clears the flag; scrolling back to the end, or new
+/// text, sets it again.
+fn stick_to_end(scroller: &gtk::ScrolledWindow, text: &gtk::TextView) -> Rc<std::cell::Cell<bool>> {
+    let follow = Rc::new(std::cell::Cell::new(true));
+    let adj = scroller.vadjustment();
+    let to_end = |adj: &gtk::Adjustment| {
+        let end = adj.upper() - adj.page_size();
+        if adj.value() < end {
+            adj.set_value(end);
+        }
+    };
+    {
+        let follow = follow.clone();
+        adj.connect_upper_notify(move |adj| {
+            if follow.get() {
+                to_end(adj)
+            }
+        });
+    }
+    {
+        let follow = follow.clone();
+        adj.connect_page_size_notify(move |adj| {
+            if follow.get() {
+                to_end(adj)
+            }
+        });
+    }
+    {
+        let follow = follow.clone();
+        adj.connect_value_changed(move |adj| {
+            let at_end = adj.value() >= adj.upper() - adj.page_size() - 1.0;
+            if follow.get() && !at_end {
+                // Moved by the text view itself, not by the player.
+                to_end(adj);
+            } else if at_end {
+                follow.set(true);
+            }
+        });
+    }
+
+    // The player scrolling up: wheel or touchpad, scrollbar, keys.
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let follow = follow.clone();
+        wheel.connect_scroll(move |_, _, dy| {
+            if dy < 0.0 {
+                follow.set(false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    scroller.add_controller(wheel);
+
+    let bar = gtk::GestureClick::new();
+    bar.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let follow = follow.clone();
+        bar.connect_pressed(move |_, _, _, _| follow.set(false));
+    }
+    scroller.vscrollbar().add_controller(bar);
+
+    let keys = gtk::EventControllerKey::new();
+    {
+        let follow = follow.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            use gtk::gdk::Key;
+            if matches!(
+                key,
+                Key::Up | Key::Page_Up | Key::Home | Key::KP_Up | Key::KP_Page_Up
+            ) {
+                follow.set(false);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    text.add_controller(keys);
+    follow
+}
 
 /// Add a typed command to the history.
 fn remember(shared: &Shared, line: &str) {
