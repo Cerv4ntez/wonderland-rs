@@ -7,6 +7,7 @@
 mod draw;
 mod game;
 mod hints;
+mod links;
 mod map;
 mod music;
 mod settings;

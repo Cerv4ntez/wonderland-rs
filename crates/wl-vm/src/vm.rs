@@ -388,6 +388,21 @@ impl Vm {
         &self.mem
     }
 
+    /// The player's score and the most it can reach.
+    pub fn score(&self) -> (u16, u16) {
+        let at = self.story.score;
+        let v = self
+            .mem
+            .get(at..at + 2)
+            .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+        (v, self.story.max_score)
+    }
+
+    /// Debugging aid: change story memory.
+    pub fn memory_mut(&mut self) -> &mut [u8] {
+        &mut self.mem
+    }
+
     /// Address of the object property table (14 bytes per object).
     pub fn properties(&self) -> u16 {
         self.properties

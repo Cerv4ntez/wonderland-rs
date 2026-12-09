@@ -48,6 +48,22 @@ fn main() -> Result<()> {
                 match line.trim() {
                     "#quit" => break,
                     "#undo" => vm.send(Input::Undo),
+                    l if l.starts_with("#dump ") => {
+                        // Debugging: write the story's memory to a file.
+                        std::fs::write(l[6..].trim(), vm.memory())?;
+                        vm.send_line("");
+                    }
+                    l if l.starts_with("#poke ") => {
+                        let v: Vec<usize> = l[6..]
+                            .split_whitespace()
+                            .filter_map(|x| usize::from_str_radix(x, 16).ok())
+                            .collect();
+                        if let [addr, value] = v[..] {
+                            vm.memory_mut()[addr..addr + 2]
+                                .copy_from_slice(&(value as u16).to_be_bytes());
+                        }
+                        vm.send_line("");
+                    }
                     "#objects" => {
                         dump_objects(&vm, room);
                         vm.send_line("");

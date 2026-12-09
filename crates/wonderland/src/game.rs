@@ -54,7 +54,10 @@ pub enum Wait {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub id: u16,
+    /// Noun with its first adjective: "blue dress".
     pub name: String,
+    /// The noun alone: "dress".
+    pub noun: String,
 }
 
 pub struct Game {
@@ -196,7 +199,7 @@ impl Game {
     }
 
     /// The bytes of a music score (a MIDI file).
-    pub fn score(&self, name: &str) -> Option<&[u8]> {
+    pub fn music_score(&self, name: &str) -> Option<&[u8]> {
         self.archive
             .find(wl_data::Kind::Data, name)
             .next()
@@ -233,6 +236,11 @@ impl Game {
         self.vm.save_done(ok);
     }
 
+    /// The score, and the most the story says it can reach.
+    pub fn score(&self) -> (u16, u16) {
+        self.vm.score()
+    }
+
     pub fn load_done(&mut self, data: Option<&[u8]>) {
         self.vm.load_done(data);
     }
@@ -242,12 +250,15 @@ impl Game {
 
     /// The object's noun, led by its first adjective ("blue dress"), which
     /// also tells the parser which of two alike things is meant.
-    fn name(&self, world: &World, o: &Object) -> String {
-        let noun = self
-            .nouns
+    fn noun(&self, o: &Object) -> String {
+        self.nouns
             .get(o.id as usize - 1)
             .cloned()
-            .unwrap_or_else(|| format!("object {}", o.id));
+            .unwrap_or_else(|| format!("object {}", o.id))
+    }
+
+    fn name(&self, world: &World, o: &Object) -> String {
+        let noun = self.noun(o);
         let adjective = world
             .adjectives(o.id)
             .first()
@@ -264,6 +275,7 @@ impl Game {
             .map(|o| Item {
                 id: o.id,
                 name: self.name(&world, o),
+                noun: self.noun(o),
             })
             .collect()
     }

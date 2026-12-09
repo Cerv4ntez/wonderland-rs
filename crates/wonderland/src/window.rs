@@ -14,7 +14,7 @@ use crate::draw::{self, Surface};
 use crate::game::{Game, Item, LineKind, Update, Wait};
 use crate::music::Player;
 use crate::settings::{self, Settings};
-use crate::{hints, map};
+use crate::{hints, links, map};
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
@@ -27,6 +27,7 @@ pub struct Ui {
     text: gtk::TextView,
     entry: gtk::Entry,
     undo: gtk::Button,
+    score: gtk::Label,
     compass: Vec<(Direction, gtk::Button)>,
     carried: gtk::ListBox,
     worn: gtk::ListBox,
@@ -51,6 +52,16 @@ pub struct App {
     music_tried: bool,
     /// Counts pictures shown, so an old animation's timer knows to stop.
     picture_serial: u64,
+    /// Commands typed, oldest first, and where Up/Down has got to.
+    history: Vec<String>,
+    history_pos: Option<usize>,
+    /// What was in the entry before browsing the history.
+    draft: String,
+    /// Where this turn's text starts, as a char offset in the story text.
+    turn_start: i32,
+    /// Clickable words and what they do.
+    targets: Rc<RefCell<links::Targets>>,
+    last_score: Option<u16>,
 }
 
 pub type Shared = Rc<RefCell<App>>;
@@ -109,6 +120,12 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         music: None,
         music_tried: false,
         picture_serial: 0,
+        history: Vec::new(),
+        history_pos: None,
+        draft: String::new(),
+        turn_start: 0,
+        targets: Default::default(),
+        last_score: None,
     }));
     {
         let a = shared.borrow();
@@ -130,6 +147,11 @@ fn build_ui(app: &adw::Application) -> Ui {
     undo.set_tooltip_text(Some("Take Back the Last Move (Ctrl+Z)"));
     undo.set_action_name(Some("win.undo"));
     header.pack_start(&undo);
+
+    let score = gtk::Label::builder().margin_start(6).build();
+    score.add_css_class("score");
+    score.add_css_class("numeric");
+    header.pack_start(&score);
 
     let menu = gio::Menu::new();
     let section = gio::Menu::new();
@@ -356,6 +378,7 @@ fn build_ui(app: &adw::Application) -> Ui {
         text,
         entry,
         undo,
+        score,
         compass,
         carried,
         worn,
@@ -405,7 +428,30 @@ fn connect(shared: &Shared) {
     ui.entry.connect_activate(move |entry| {
         let line = entry.text().to_string();
         entry.set_text("");
+        remember(&s, &line);
         send(&s, &line);
+    });
+
+    // Up and Down step through the commands typed so far, as in a terminal.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let s = shared.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let back = match key {
+            gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up => true,
+            gtk::gdk::Key::Down | gtk::gdk::Key::KP_Down => false,
+            _ => return glib::Propagation::Proceed,
+        };
+        browse_history(&s, back);
+        glib::Propagation::Stop
+    });
+    ui.entry.add_controller(keys);
+
+    let s = shared.clone();
+    links::setup(&ui.text, app.targets.clone(), move |cmd| {
+        let s = s.clone();
+        // Not from inside the click handler: sending borrows the app.
+        glib::idle_add_local_once(move || send(&s, &cmd));
     });
 
     let command = gio::SimpleAction::new("command", Some(glib::VariantTy::STRING));
@@ -485,6 +531,7 @@ fn send(shared: &Shared, line: &str) {
         if a.waiting != Wait::Input {
             return;
         }
+        a.turn_start = a.ui.text.buffer().end_iter().offset();
         a.game.send(line, &mut out);
         a.waiting = Wait::Busy;
         a.ui.entry.set_sensitive(false);
@@ -517,6 +564,8 @@ fn pump(shared: &Shared) {
                     a.ui.entry.grab_focus();
                     a.ui.undo.set_sensitive(true);
                 }
+                update_links(&s);
+                update_score(&s);
                 run_script(&s);
             }
             Wait::Save(bytes) => save_dialog(&s, bytes),
@@ -561,7 +610,8 @@ fn apply(shared: &Shared, updates: Vec<Update>) {
             },
             Update::Music(name) => play_music(shared, name.as_deref()),
             Update::Restarted => {
-                let a = shared.borrow();
+                let mut a = shared.borrow_mut();
+                a.turn_start = 0;
                 a.ui.text.buffer().set_text("");
             }
         }
@@ -814,6 +864,90 @@ fn load_dialog(shared: &Shared, size: usize) {
 // ----------------------------------------------------------------------
 // Debugging aids
 
+/// Add a typed command to the history.
+fn remember(shared: &Shared, line: &str) {
+    let mut a = shared.borrow_mut();
+    let line = line.trim();
+    if !line.is_empty() && a.history.last().map(String::as_str) != Some(line) {
+        a.history.push(line.to_string());
+    }
+    a.history_pos = None;
+    a.draft.clear();
+}
+
+/// Show the previous (`back`) or next command of the history.
+fn browse_history(shared: &Shared, back: bool) {
+    let mut a = shared.borrow_mut();
+    if a.history.is_empty() {
+        return;
+    }
+    let pos = match (a.history_pos, back) {
+        (None, true) => {
+            a.draft = a.ui.entry.text().to_string();
+            Some(a.history.len() - 1)
+        }
+        (None, false) => return,
+        (Some(p), true) => Some(p.saturating_sub(1)),
+        (Some(p), false) if p + 1 < a.history.len() => Some(p + 1),
+        (Some(_), false) => None,
+    };
+    a.history_pos = pos;
+    let text = match pos {
+        Some(p) => a.history[p].clone(),
+        None => a.draft.clone(),
+    };
+    a.ui.entry.set_text(&text);
+    a.ui.entry.set_position(-1);
+}
+
+/// Underline what can be clicked in this turn's text: the things here,
+/// carried or worn, and the ways out.
+fn update_links(shared: &Shared) {
+    let a = shared.borrow();
+    let mut targets = links::Targets::new();
+    for item in a
+        .game
+        .carried()
+        .into_iter()
+        .chain(a.game.worn())
+        .chain(a.game.here())
+    {
+        if item
+            .noun
+            .chars()
+            .all(|c| c.is_alphabetic() || c == '-' || c == '\'')
+        {
+            targets
+                .entry(item.noun.to_lowercase())
+                .or_insert(format!("examine {}", item.name));
+        }
+    }
+    for exit in &a.game.exits {
+        let cmd = exit.direction.command();
+        for word in links::direction_words(cmd) {
+            targets.insert(word.to_string(), cmd.to_string());
+        }
+    }
+    links::mark(&a.ui.text.buffer(), a.turn_start, &targets);
+    *a.targets.borrow_mut() = targets;
+}
+
+/// Show the score, lit up for a moment when it goes up.
+fn update_score(shared: &Shared) {
+    let mut a = shared.borrow_mut();
+    let (score, max) = a.game.score();
+    let label = a.ui.score.clone();
+    label.set_label(&format!("Score {score}"));
+    label.set_tooltip_text(Some(&format!("{score} points of {max}")));
+    if a.last_score.is_some_and(|old| score > old) {
+        label.add_css_class("accent");
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            label.remove_css_class("accent")
+        });
+    }
+    a.last_score = Some(score);
+}
+
 /// Show a picture and start its animation, if it has one.
 fn show_picture(shared: &Shared, p: Option<Rc<wl_data::Picture>>) {
     let serial = {
@@ -874,7 +1008,7 @@ fn play_music(shared: &Shared, name: Option<&str>) {
         a.music = Player::new(volume);
     }
     let a = &*a;
-    if let (Some(p), Some(bytes)) = (&a.music, a.game.score(name)) {
+    if let (Some(p), Some(bytes)) = (&a.music, a.game.music_score(name)) {
         p.play(name, bytes);
     }
 }

@@ -21,6 +21,10 @@ pub struct Story {
     pub undo_size: usize,
     /// Undo snapshots are taken whenever execution reaches this address.
     pub undo_pc: u32,
+    /// Address of the score, a big-endian word.
+    pub score: usize,
+    /// The most the score can reach, as the story itself reports it.
+    pub max_score: u16,
 }
 
 struct Layout {
@@ -33,6 +37,8 @@ struct Layout {
     undo_pc: u32,
     /// Offset of the manual-lookup check; patched to RTS.
     protection: usize,
+    score: usize,
+    max_score: u16,
 }
 
 const WONDERLAND_1_21: Layout = Layout {
@@ -44,6 +50,10 @@ const WONDERLAND_1_21: Layout = Layout {
     undo_size: 0x3900,
     undo_pc: 0x75F2,
     protection: 0x06778,
+    // Found by watching memory as the score changes; the `score` command
+    // reads the same word.
+    score: 0x0C20,
+    max_score: 501,
 };
 
 #[derive(Debug)]
@@ -91,6 +101,8 @@ impl Story {
             dict,
             undo_size: l.undo_size,
             undo_pc: l.undo_pc,
+            score: l.score,
+            max_score: l.max_score,
         })
     }
 }

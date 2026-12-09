@@ -24,8 +24,11 @@ cp data/io.github.wonderland_rs.Wonderland.desktop ~/.local/share/applications/
 ```
 
 Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
-F1 hints, F9 sidebar, Ctrl+, preferences. Items in the sidebar can be
-clicked to examine them; their menu offers other actions.
+F1 hints, F9 sidebar, Ctrl+, preferences; Up and Down in the command
+line step through the commands typed so far. Items in the sidebar can be
+clicked to examine them; their menu offers other actions. In the latest
+text, the things at hand and the ways out are underlined: click one to
+examine it or go there. The score is shown in the header bar.
 
 Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
@@ -93,6 +96,9 @@ the data. Details are in the doc comments of the named files.
   *n*-th zero-terminated list in the table the story hands to its
   dictionary lookup (trap A0FF, register A0), each byte being a word
   index in bank 5 plus 4.
+- **Score**: a big-endian word at 0x0C20 in story memory (found by
+  watching memory as the score changes, and checked by changing it and
+  asking the story for the score).
 - **Animations** (`wl-data/src/animation.rs`): after the picture's
   bitstream come frames coded like the picture itself (with the same
   Huffman tree) and each with a transparent colour, then position tables
