@@ -17,14 +17,16 @@ pub fn setup(
     targets: std::rc::Rc<std::cell::RefCell<Targets>>,
     activate: impl Fn(String) + 'static,
 ) {
-    let buffer = text.buffer();
-    buffer.tag_table().add(
-        &gtk::TextTag::builder()
-            .name(TAG)
-            .underline(gtk::pango::Underline::Single)
-            .underline_rgba(&gtk::gdk::RGBA::new(0.21, 0.52, 0.89, 0.8))
-            .build(),
-    );
+    let tag = gtk::TextTag::builder().name(TAG).weight(600).build();
+    // Yellow, darker on a light background so it stays readable.
+    let style = adw::StyleManager::default();
+    let colour = |dark: bool| if dark { "#f6d32d" } else { "#9c6e03" };
+    tag.set_foreground(Some(colour(style.is_dark())));
+    {
+        let tag = tag.clone();
+        style.connect_dark_notify(move |s| tag.set_foreground(Some(colour(s.is_dark()))));
+    }
+    text.buffer().tag_table().add(&tag);
 
     let click = gtk::GestureClick::builder().button(1).build();
     let view = text.clone();
@@ -84,7 +86,7 @@ fn word_at(view: &gtk::TextView, x: f64, y: f64) -> Option<String> {
     Some(start.text(&end).to_string())
 }
 
-/// Underline the words of `targets` in the text from char offset `from`
+/// Mark the words of `targets` in the text from char offset `from`
 /// on, leaving out headings and the player's own commands. Earlier links
 /// are taken away: what they named may no longer be at hand.
 pub fn mark(buffer: &gtk::TextBuffer, from: i32, targets: &Targets) {
@@ -119,16 +121,25 @@ pub fn mark(buffer: &gtk::TextBuffer, from: i32, targets: &Targets) {
 }
 
 /// Words for each compass direction, as the story writes them.
-pub fn direction_words(command: &str) -> &'static [&'static str] {
-    match command {
-        "n" => &["north", "northwards"],
-        "ne" => &["northeast", "north-east", "northeastwards"],
-        "e" => &["east", "eastwards"],
-        "se" => &["southeast", "south-east", "southeastwards"],
-        "s" => &["south", "southwards"],
-        "sw" => &["southwest", "south-west", "southwestwards"],
-        "w" => &["west", "westwards"],
-        "nw" => &["northwest", "north-west", "northwestwards"],
-        _ => &[],
+pub fn direction_words(command: &str) -> Vec<String> {
+    let name = match command {
+        "n" => "north",
+        "ne" => "north-east",
+        "e" => "east",
+        "se" => "south-east",
+        "s" => "south",
+        "sw" => "south-west",
+        "w" => "west",
+        "nw" => "north-west",
+        _ => return Vec::new(),
+    };
+    // "south-west", "southwest", "southwards", "south-westerly", …
+    let mut out = Vec::new();
+    for base in [name.to_string(), name.replace('-', "")] {
+        for ending in ["", "wards", "erly"] {
+            out.push(format!("{base}{ending}"));
+        }
     }
+    out.dedup();
+    out
 }

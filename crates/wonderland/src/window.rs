@@ -25,6 +25,9 @@ pub struct Ui {
     picture: Rc<RefCell<Option<Surface>>>,
     smooth: Rc<std::cell::Cell<bool>>,
     text: gtk::TextView,
+    /// While not 0, the story text keeps scrolling to its end as it
+    /// grows; counts up with every line, see [`add_line`].
+    follow: Rc<std::cell::Cell<u64>>,
     entry: gtk::Entry,
     undo: gtk::Button,
     score: gtk::Label,
@@ -59,6 +62,9 @@ pub struct App {
     draft: String,
     /// Where this turn's text starts, as a char offset in the story text.
     turn_start: i32,
+    /// Where the text of the turn that reached this room starts: links
+    /// are kept from there on.
+    room_start: i32,
     /// Clickable words and what they do.
     targets: Rc<RefCell<links::Targets>>,
     last_score: Option<u16>,
@@ -124,6 +130,7 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         history_pos: None,
         draft: String::new(),
         turn_start: 0,
+        room_start: 0,
         targets: Default::default(),
         last_score: None,
     }));
@@ -258,6 +265,18 @@ fn build_ui(app: &adw::Application) -> Ui {
         .vexpand(true)
         .child(&clamp)
         .build();
+    // The text view lays out new text a little at a time, so scrolling to
+    // the end right after adding text stops short. Follow the growing
+    // height instead.
+    let follow = Rc::new(std::cell::Cell::new(1u64));
+    {
+        let follow = follow.clone();
+        scroller.vadjustment().connect_upper_notify(move |adj| {
+            if follow.get() != 0 {
+                adj.set_value(adj.upper() - adj.page_size());
+            }
+        });
+    }
 
     let entry = gtk::Entry::builder()
         .placeholder_text("What will you do now?")
@@ -376,6 +395,7 @@ fn build_ui(app: &adw::Application) -> Ui {
         picture,
         smooth,
         text,
+        follow,
         entry,
         undo,
         score,
@@ -566,6 +586,16 @@ fn pump(shared: &Shared) {
                 }
                 update_links(&s);
                 update_score(&s);
+                // Stop following once the new text is laid out, so that
+                // reading back further up is left alone.
+                let follow = s.borrow().ui.follow.clone();
+                let now = follow.get();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+                    // Unless more text came since.
+                    if follow.get() == now {
+                        follow.set(0);
+                    }
+                });
                 run_script(&s);
             }
             Wait::Save(bytes) => save_dialog(&s, bytes),
@@ -612,11 +642,16 @@ fn apply(shared: &Shared, updates: Vec<Update>) {
             Update::Restarted => {
                 let mut a = shared.borrow_mut();
                 a.turn_start = 0;
+                a.room_start = 0;
                 a.ui.text.buffer().set_text("");
             }
         }
     }
     if location {
+        {
+            let mut a = shared.borrow_mut();
+            a.room_start = a.turn_start;
+        }
         update_location(&shared.borrow());
     }
     if items {
@@ -648,6 +683,7 @@ fn add_line(ui: &Ui, text: &str, kind: LineKind) {
     if kind == LineKind::Heading {
         ui.title.set_subtitle(text);
     }
+    ui.follow.set(ui.follow.get().wrapping_add(1).max(1));
     if let Some(mark) = buffer.mark("end") {
         buffer.move_mark(&mark, &buffer.end_iter());
         ui.text.scroll_mark_onscreen(&mark);
@@ -900,8 +936,8 @@ fn browse_history(shared: &Shared, back: bool) {
     a.ui.entry.set_position(-1);
 }
 
-/// Underline what can be clicked in this turn's text: the things here,
-/// carried or worn, and the ways out.
+/// Mark what can be clicked in the text since arriving in this room: the
+/// things here, carried or worn, and the ways out.
 fn update_links(shared: &Shared) {
     let a = shared.borrow();
     let mut targets = links::Targets::new();
@@ -925,10 +961,10 @@ fn update_links(shared: &Shared) {
     for exit in &a.game.exits {
         let cmd = exit.direction.command();
         for word in links::direction_words(cmd) {
-            targets.insert(word.to_string(), cmd.to_string());
+            targets.insert(word, cmd.to_string());
         }
     }
-    links::mark(&a.ui.text.buffer(), a.turn_start, &targets);
+    links::mark(&a.ui.text.buffer(), a.room_start, &targets);
     *a.targets.borrow_mut() = targets;
 }
 

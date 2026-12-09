@@ -26,9 +26,9 @@ cp data/io.github.wonderland_rs.Wonderland.desktop ~/.local/share/applications/
 Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
 F1 hints, F9 sidebar, Ctrl+, preferences; Up and Down in the command
 line step through the commands typed so far. Items in the sidebar can be
-clicked to examine them; their menu offers other actions. In the latest
-text, the things at hand and the ways out are underlined: click one to
-examine it or go there. The score is shown in the header bar.
+clicked to examine them; their menu offers other actions. In the text
+since arriving in a room, the things at hand and the ways out are shown
+in yellow: click one to examine it or go there. The score is shown in the header bar.
 
 Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
