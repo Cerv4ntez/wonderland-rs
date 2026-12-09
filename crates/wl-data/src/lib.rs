@@ -2,7 +2,9 @@
 //! Wonderland. Nothing here contains game data; it all comes from the
 //! player's own copy.
 
+pub mod animation;
 pub mod archive;
+pub mod hints;
 pub mod icon;
 pub mod map;
 pub mod picture;

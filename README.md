@@ -24,8 +24,14 @@ cp data/io.github.wonderland_rs.Wonderland.desktop ~/.local/share/applications/
 ```
 
 Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
-F9 sidebar. Items in the sidebar can be clicked to examine them; their
-menu offers other actions.
+F1 hints, F9 sidebar, Ctrl+, preferences. Items in the sidebar can be
+clicked to examine them; their menu offers other actions.
+
+Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
+`/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
+`~/.local/share/soundfonts`, or named by `WONDERLAND_SOUNDFONT`).
+Preferences (story font and size, picture scaling, animations, music) are
+kept in `~/.config/wonderland-rs/settings`.
 
 ## Game files
 
@@ -39,7 +45,7 @@ anything that is not source code. Enable it in a fresh clone with
 
 | crate        | purpose                                                         |
 |--------------|-----------------------------------------------------------------|
-| `wl-data`    | resource archive, pictures, icons, map tables                   |
+| `wl-data`    | resource archive, pictures, animations, icons, map, hints       |
 | `wl-vm`      | the story engine: 68000 subset + A-line traps, game state       |
 | `wonderland` | the GTK 4 / libadwaita app                                      |
 | `wl-play`    | plain terminal front end, for testing the engine                |
@@ -59,6 +65,7 @@ Tests that need the game data run when `WONDERLAND_DATA` names the folder:
 - **dMagnetic** by Thomas Dettbarn (BSD-2-Clause),
   <https://www.dettus.net/dMagnetic/>: the archive layout and picture
   decoding in `wl-data`.
+- **rustysynth** and **cpal** play the music.
 
 ## What was worked out here
 
@@ -82,7 +89,19 @@ the data. Details are in the doc comments of the named files.
   visit, so the app remembers them.
 - **Objects** (`wl-vm/src/state.rs`): object *n*'s name is word *n*−1 of
   dictionary bank 6, its icon is `ic<n>`; flags 0x04 worn, 0x08 body part,
-  0x40 room, 0x80 hidden; parent 0 is the player.
+  0x40 room, 0x80 hidden; parent 0 is the player. Its adjectives are the
+  *n*-th zero-terminated list in the table the story hands to its
+  dictionary lookup (trap A0FF, register A0), each byte being a word
+  index in bank 5 plus 4.
+- **Animations** (`wl-data/src/animation.rs`): after the picture's
+  bitstream come frames coded like the picture itself (with the same
+  Huffman tree) and each with a transparent colour, then position tables
+  and a command script in the layout Magnetic reads from its own files.
+- **Music**: `t-mus`, `t-cat`, `t-croq`, `t-pal`, `t-madt` and `t-crt`
+  are standard MIDI files without tempo events; the story names them in
+  request 13.
+- **Hints**: `helpee` (index) and `helpxt` (texts), layout as read by
+  Magnetic's HintLink (`wl-data/src/hints.rs`).
 - The story's text has stray spaces before punctuation and ends prompts with a
   backspace; the C original prints the same. The app tidies them.
 
@@ -93,9 +112,10 @@ the data. Details are in the doc comments of the named files.
 3. [x] `wl-vm`: the story engine, checked against Magnetic
 4. [x] `wl-play`: terminal front end
 5. [x] `wonderland`: GTK app with picture, text, compass, item lists, map
-6. [ ] Hints (`helpee`/`helpxt` in the archive), music (AdLib scores),
-       animations, adjectives in item names, preferences (font, text size)
-7. [ ] Type-2 request; use type-1 updates to keep the map's exits current
+6. [x] Hints, music, animations, adjectives in item names, preferences
+7. [ ] Type-2 request (one byte at start-up) is still not understood
+8. [ ] The meaning of two words in the animation tables (see
+       `animation.rs`); the script's command 04
 
 ## License
 

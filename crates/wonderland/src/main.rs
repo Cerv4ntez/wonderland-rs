@@ -6,7 +6,10 @@
 
 mod draw;
 mod game;
+mod hints;
 mod map;
+mod music;
+mod settings;
 mod window;
 
 use std::path::{Path, PathBuf};
@@ -24,6 +27,7 @@ fn main() -> glib::ExitCode {
 
     app.connect_startup(|app| {
         load_css();
+        settings::apply_css(&settings::Settings::load());
         let about = gio::SimpleAction::new("about", None);
         let a = app.clone();
         about.connect_activate(move |_, _| show_about(&a));
@@ -129,7 +133,6 @@ fn load_css() {
     let css = gtk::CssProvider::new();
     css.load_from_string(
         "
-        textview.story { font-size: 1.12em; }
         textview.story text { background: transparent; }
         .picture-frame { background: #121214; }
         entry.command-entry { min-height: 42px; font-size: 1.08em; }

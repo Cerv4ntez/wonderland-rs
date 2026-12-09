@@ -2,6 +2,7 @@
 
 use gtk::cairo;
 use gtk::gdk::RGBA;
+use wl_data::animation::Placement;
 use wl_data::{Bitmap, Picture};
 
 /// A picture converted for cairo once, then drawn at any size.
@@ -13,14 +14,51 @@ pub struct Surface {
 
 impl Surface {
     pub fn from_picture(p: &Picture) -> Option<Self> {
-        let (w, h) = (p.width as i32, p.height as i32);
+        Self::from_pixels(p.width, p.height, &p.pixels, &p.palette)
+    }
+
+    /// The picture with animation frames drawn over it.
+    pub fn from_animated(p: &Picture, frames: &[Placement]) -> Option<Self> {
+        let Some(anim) = &p.animation else {
+            return Self::from_picture(p);
+        };
+        let mut pixels = p.pixels.clone();
+        for place in frames {
+            let Some(f) = place.frame.and_then(|i| anim.frames.get(i)) else {
+                continue;
+            };
+            for fy in 0..f.height {
+                let y = place.y as isize + fy as isize;
+                if y < 0 || y >= p.height as isize {
+                    continue;
+                }
+                for fx in 0..f.width {
+                    let x = place.x as isize + fx as isize;
+                    let c = f.pixels[fy * f.width + fx];
+                    if x < 0 || x >= p.width as isize || Some(c) == f.transparent {
+                        continue;
+                    }
+                    pixels[y as usize * p.width + x as usize] = c;
+                }
+            }
+        }
+        Self::from_pixels(p.width, p.height, &pixels, &p.palette)
+    }
+
+    fn from_pixels(
+        width: usize,
+        height: usize,
+        pixels: &[u8],
+        palette: &[[u8; 3]; 16],
+    ) -> Option<Self> {
+        let (w, h) = (width as i32, height as i32);
         let mut surface = cairo::ImageSurface::create(cairo::Format::Rgb24, w, h).ok()?;
         let stride = surface.stride() as usize;
         {
             let mut data = surface.data().ok()?;
-            for y in 0..p.height {
-                for x in 0..p.width {
-                    let [r, g, b] = p.palette[p.pixels[y * p.width + x] as usize & 15];
+            for y in 0..height {
+                for x in 0..width {
+                    let [r, g, b] = palette[pixels[y * width + x] as usize & 15];
                     // Rgb24 is a native-endian 0x00RRGGBB word.
                     let px = u32::from_be_bytes([0, r, g, b]).to_ne_bytes();
                     let at = y * stride + x * 4;
@@ -35,11 +73,12 @@ impl Surface {
         })
     }
 
-    /// Draw scaled to fit `(w, h)`, centred, with sharp pixels.
-    pub fn draw_fit(&self, cr: &cairo::Context, w: f64, h: f64) {
+    /// Draw scaled to fit `(w, h)`, centred, with sharp pixels unless
+    /// `smooth`.
+    pub fn draw_fit(&self, cr: &cairo::Context, w: f64, h: f64, smooth: bool) {
         let scale = (w / self.width).min(h / self.height);
         // Whole-number zoom keeps every pixel the same size, when it fits well.
-        let scale = if scale >= 2.0 && scale.fract() < 0.35 {
+        let scale = if !smooth && scale >= 2.0 && scale.fract() < 0.35 {
             scale.floor()
         } else {
             scale
@@ -49,7 +88,11 @@ impl Surface {
         cr.translate(((w - dw) / 2.0).round(), ((h - dh) / 2.0).round());
         cr.scale(scale, scale);
         if cr.set_source_surface(&self.surface, 0.0, 0.0).is_ok() {
-            cr.source().set_filter(cairo::Filter::Nearest);
+            cr.source().set_filter(if smooth {
+                cairo::Filter::Good
+            } else {
+                cairo::Filter::Nearest
+            });
             let _ = cr.paint();
         }
         let _ = cr.restore();

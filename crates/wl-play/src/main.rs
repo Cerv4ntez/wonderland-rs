@@ -101,8 +101,20 @@ fn next_free_save() -> PathBuf {
 /// Debug: list what the player carries, wears, and sees here.
 fn dump_objects(vm: &Vm, room: u16) {
     let nouns = wl_vm::state::dictionary_bank(vm.dictionary(), 6);
-    let name = |o: &wl_vm::Object| nouns.get(o.id as usize - 1).cloned().unwrap_or_default();
+    let adjs = wl_vm::state::dictionary_bank(vm.dictionary(), 5);
     let w = wl_vm::World::new(vm);
+    let name = |o: &wl_vm::Object| {
+        let a: Vec<String> = w
+            .adjectives(o.id)
+            .iter()
+            .filter_map(|&n| adjs.get(n as usize).cloned())
+            .collect();
+        format!(
+            "{} {}",
+            a.join("/"),
+            nouns.get(o.id as usize - 1).cloned().unwrap_or_default()
+        )
+    };
     println!("[{} objects]", w.count());
     for (label, list) in [
         ("carried", w.carried()),

@@ -132,6 +132,31 @@ impl<'a> World<'a> {
             .collect()
     }
 
+    /// Adjective numbers (word index in dictionary bank 5) of object
+    /// `id`, in the story's order. The lists store number + 4.
+    pub fn adjectives(&self, id: u16) -> Vec<u8> {
+        let (Some(table), Some(word)) = (self.vm.adjective_table(), id.checked_sub(1)) else {
+            return Vec::new();
+        };
+        let mem = self.vm.memory();
+        let mut at = table as usize;
+        for _ in 0..word {
+            while mem.get(at).is_some_and(|&b| b != 0) {
+                at += 1;
+            }
+            at += 1;
+        }
+        let mut out = Vec::new();
+        while let Some(&b) = mem.get(at) {
+            if b == 0 || out.len() > 8 {
+                break;
+            }
+            out.push(b.wrapping_sub(4));
+            at += 1;
+        }
+        out
+    }
+
     /// Visible things whose parent is `room`.
     pub fn in_room(&self, room: u16) -> Vec<Object> {
         self.objects()

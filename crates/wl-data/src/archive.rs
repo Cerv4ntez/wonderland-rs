@@ -88,14 +88,14 @@ impl Archive {
         let mut data = Vec::new();
         for (path, expected) in &parts {
             let bytes = fs::read(path).map_err(|e| Error::Io(path.clone(), e))?;
-            if let Some(n) = expected {
-                if bytes.len() != *n {
-                    return Err(Error::Format(format!(
-                        "{} is {} bytes, ALL.RDF says {n}",
-                        path.display(),
-                        bytes.len()
-                    )));
-                }
+            if let Some(n) = expected
+                && bytes.len() != *n
+            {
+                return Err(Error::Format(format!(
+                    "{} is {} bytes, ALL.RDF says {n}",
+                    path.display(),
+                    bytes.len()
+                )));
             }
             data.extend_from_slice(&bytes);
         }

@@ -6,6 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use wl_data::hints::Hints;
 use wl_data::{Archive, Map, Picture, picture};
 use wl_vm::{Event, Exit, Input, Object, Status, Story, Vm, Window, World};
 
@@ -33,6 +34,8 @@ pub enum Update {
     /// Objects may have moved; refresh the item lists.
     Items,
     OpenWindow(Window),
+    /// Play this score, or stop the music.
+    Music(Option<String>),
     Restarted,
 }
 
@@ -58,7 +61,9 @@ pub struct Game {
     vm: Vm,
     pub archive: Rc<Archive>,
     pub map: Option<Rc<Map>>,
+    pub hints: Option<Rc<Hints>>,
     nouns: Vec<String>,
+    adjectives: Vec<String>,
     pictures: BTreeMap<String, Rc<Picture>>,
     /// The story sends a room's picture only on the first visit, so
     /// remember which picture belongs to which room.
@@ -81,17 +86,21 @@ impl Game {
         let archive = Archive::open(dir).map_err(|e| e.to_string())?;
         let story = Story::from_archive(&archive).map_err(|e| e.to_string())?;
         let map = Map::load(&archive).ok().map(Rc::new);
+        let hints = Hints::load(&archive).ok().map(Rc::new);
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as u32)
             .unwrap_or(1);
         let vm = Vm::new(story, seed);
         let nouns = wl_vm::state::dictionary_bank(vm.dictionary(), 6);
+        let adjectives = wl_vm::state::dictionary_bank(vm.dictionary(), 5);
         Ok(Game {
             vm,
             archive: Rc::new(archive),
             map,
+            hints,
             nouns,
+            adjectives,
             pictures: BTreeMap::new(),
             room_pictures: BTreeMap::new(),
             room: None,
@@ -180,8 +189,18 @@ impl Game {
                 self.started = false;
                 out.push(Update::Restarted);
             }
-            Event::Music(_) | Event::MusicStop | Event::Unknown { .. } => {}
+            Event::Music(name) => out.push(Update::Music(Some(name))),
+            Event::MusicStop => out.push(Update::Music(None)),
+            Event::Unknown { .. } => {}
         }
+    }
+
+    /// The bytes of a music score (a MIDI file).
+    pub fn score(&self, name: &str) -> Option<&[u8]> {
+        self.archive
+            .find(wl_data::Kind::Data, name)
+            .next()
+            .map(|e| self.archive.bytes(e))
     }
 
     fn picture(&mut self, name: &str) -> Option<Rc<Picture>> {
@@ -221,18 +240,30 @@ impl Game {
     // ------------------------------------------------------------------
     // Items
 
-    fn name(&self, o: &Object) -> String {
-        self.nouns
+    /// The object's noun, led by its first adjective ("blue dress"), which
+    /// also tells the parser which of two alike things is meant.
+    fn name(&self, world: &World, o: &Object) -> String {
+        let noun = self
+            .nouns
             .get(o.id as usize - 1)
             .cloned()
-            .unwrap_or_else(|| format!("object {}", o.id))
+            .unwrap_or_else(|| format!("object {}", o.id));
+        let adjective = world
+            .adjectives(o.id)
+            .first()
+            .and_then(|&a| self.adjectives.get(a as usize));
+        match adjective {
+            Some(a) => format!("{a} {noun}"),
+            None => noun,
+        }
     }
 
     fn items(&self, list: Vec<Object>) -> Vec<Item> {
+        let world = World::new(&self.vm);
         list.iter()
             .map(|o| Item {
                 id: o.id,
-                name: self.name(o),
+                name: self.name(&world, o),
             })
             .collect()
     }
@@ -334,10 +365,7 @@ mod tests {
 
     #[test]
     fn tidies_spacing() {
-        assert_eq!(
-            tidy("You see a box ."),
-            "You see a box."
-        );
+        assert_eq!(tidy("You see a box ."), "You see a box.");
         assert_eq!(
             tidy("a red cup,    and a spoon."),
             "a red cup, and a spoon."

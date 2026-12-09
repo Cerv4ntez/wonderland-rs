@@ -12,7 +12,9 @@ use wl_vm::{Direction, Window as Panel};
 
 use crate::draw::{self, Surface};
 use crate::game::{Game, Item, LineKind, Update, Wait};
-use crate::map;
+use crate::music::Player;
+use crate::settings::{self, Settings};
+use crate::{hints, map};
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
@@ -21,6 +23,7 @@ pub struct Ui {
     split: adw::OverlaySplitView,
     picture_area: gtk::DrawingArea,
     picture: Rc<RefCell<Option<Surface>>>,
+    smooth: Rc<std::cell::Cell<bool>>,
     text: gtk::TextView,
     entry: gtk::Entry,
     undo: gtk::Button,
@@ -40,6 +43,14 @@ pub struct App {
     /// separated by `;`; `#map` opens the map), then save a picture of
     /// the window to WONDERLAND_SNAPSHOT and quit.
     script: std::collections::VecDeque<String>,
+    /// Hints revealed so far, per topic.
+    revealed: hints::Revealed,
+    settings: Rc<RefCell<Settings>>,
+    /// Opened when the first score is to play.
+    music: Option<Player>,
+    music_tried: bool,
+    /// Counts pictures shown, so an old animation's timer knows to stop.
+    picture_serial: u64,
 }
 
 pub type Shared = Rc<RefCell<App>>;
@@ -93,7 +104,16 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         waiting: Wait::Busy,
         pumping: false,
         script,
+        revealed: Default::default(),
+        settings: Rc::new(RefCell::new(Settings::load())),
+        music: None,
+        music_tried: false,
+        picture_serial: 0,
     }));
+    {
+        let a = shared.borrow();
+        a.ui.smooth.set(a.settings.borrow().smooth_pictures);
+    }
     connect(&shared);
     shared.borrow().ui.window.present();
     pump(&shared);
@@ -118,6 +138,7 @@ fn build_ui(app: &adw::Application) -> Ui {
     section.append(Some("Restart"), Some("win.restart"));
     menu.append_section(None, &section);
     let section = gio::Menu::new();
+    section.append(Some("_Preferences"), Some("win.preferences"));
     section.append(Some("_About Wonderland"), Some("app.about"));
     menu.append_section(None, &section);
     let menu_button = gtk::MenuButton::builder()
@@ -140,8 +161,14 @@ fn build_ui(app: &adw::Application) -> Ui {
     map_button.set_action_name(Some("win.map"));
     header.pack_end(&map_button);
 
+    let hints_button = gtk::Button::from_icon_name("help-browser-symbolic");
+    hints_button.set_tooltip_text(Some("Hints (F1)"));
+    hints_button.set_action_name(Some("win.hints"));
+    header.pack_end(&hints_button);
+
     // ---- picture
     let picture: Rc<RefCell<Option<Surface>>> = Rc::new(RefCell::new(None));
+    let smooth = Rc::new(std::cell::Cell::new(false));
     let picture_area = gtk::DrawingArea::builder()
         .content_height(240)
         .vexpand(true)
@@ -149,12 +176,12 @@ fn build_ui(app: &adw::Application) -> Ui {
         .build();
     picture_area.add_css_class("picture-frame");
     {
-        let picture = picture.clone();
+        let (picture, smooth) = (picture.clone(), smooth.clone());
         picture_area.set_draw_func(move |_, cr, w, h| {
             cr.set_source_rgb(0.07, 0.07, 0.08);
             let _ = cr.paint();
             if let Some(s) = picture.borrow().as_ref() {
-                s.draw_fit(cr, w as f64, h as f64);
+                s.draw_fit(cr, w as f64, h as f64, smooth.get());
             }
         });
     }
@@ -325,6 +352,7 @@ fn build_ui(app: &adw::Application) -> Ui {
         split,
         picture_area,
         picture,
+        smooth,
         text,
         entry,
         undo,
@@ -410,13 +438,22 @@ fn connect(shared: &Shared) {
         ("save", "save"),
         ("restore", "restore"),
         ("restart", "restart"),
-        ("hints", "hint"),
     ] {
         let a = gio::SimpleAction::new(name, None);
         let s = shared.clone();
         a.connect_activate(move |_, _| send(&s, cmd));
         window.add_action(&a);
     }
+
+    let hints_action = gio::SimpleAction::new("hints", None);
+    let s = shared.clone();
+    hints_action.connect_activate(move |_, _| show_hints(&s));
+    window.add_action(&hints_action);
+
+    let prefs = gio::SimpleAction::new("preferences", None);
+    let s = shared.clone();
+    prefs.connect_activate(move |_, _| show_preferences(&s));
+    window.add_action(&prefs);
 
     let map_action = gio::SimpleAction::new("map", None);
     let s = shared.clone();
@@ -433,6 +470,8 @@ fn connect(shared: &Shared) {
         gtk_app.set_accels_for_action("win.save", &["<Ctrl>s"]);
         gtk_app.set_accels_for_action("win.restore", &["<Ctrl>o"]);
         gtk_app.set_accels_for_action("win.map", &["<Ctrl>m"]);
+        gtk_app.set_accels_for_action("win.hints", &["F1"]);
+        gtk_app.set_accels_for_action("win.preferences", &["<Ctrl>comma"]);
         gtk_app.set_accels_for_action("win.toggle-sidebar", &["F9"]);
     }
 }
@@ -509,21 +548,18 @@ fn apply(shared: &Shared, updates: Vec<Update>) {
     for u in updates {
         match u {
             Update::Line(t, kind) => add_line(&shared.borrow().ui, &t, kind),
-            Update::Picture(p) => {
-                let a = shared.borrow();
-                *a.ui.picture.borrow_mut() = p.as_deref().and_then(Surface::from_picture);
-                a.ui.picture_area.queue_draw();
-            }
+            Update::Picture(p) => show_picture(shared, p),
             Update::Location => location = true,
             Update::Items => items = true,
             Update::OpenWindow(w) => match w {
                 Panel::Map => show_map(shared),
-                Panel::Hints => toast(&shared.borrow().ui, "Hints are not available yet."),
+                Panel::Hints => show_hints(shared),
                 Panel::CarriedItems | Panel::RoomItems | Panel::Compass => {
                     shared.borrow().ui.split.set_show_sidebar(true)
                 }
                 Panel::Other(_) => {}
             },
+            Update::Music(name) => play_music(shared, name.as_deref()),
             Update::Restarted => {
                 let a = shared.borrow();
                 a.ui.text.buffer().set_text("");
@@ -627,7 +663,27 @@ fn fill(list: &gtk::ListBox, items: &[Item], archive: &wl_data::Archive, verbs: 
             .content_height(36)
             .valign(gtk::Align::Center)
             .build();
-        if let Some(b) = icon::object_icon(archive, item.id) {
+        let icon = icon::object_icon(archive, item.id);
+        if icon.is_none() {
+            // A few things have no icon of their own: show a neutral one.
+            area.set_draw_func(|area, cr, w, h| {
+                let (w, h) = (w as f64, h as f64);
+                let s = w.min(h) * 0.6;
+                let c = area.color();
+                cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 0.45);
+                cr.set_line_width(2.0);
+                cr.rectangle(
+                    ((w - s) / 2.0).round() + 1.0,
+                    ((h - s) / 2.0).round() + 1.0,
+                    s.round() - 2.0,
+                    s.round() - 2.0,
+                );
+                let _ = cr.stroke();
+                cr.arc(w / 2.0, h / 2.0, s / 8.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            });
+        }
+        if let Some(b) = icon {
             let b = draw::unframed(&b);
             area.set_draw_func(move |area, cr, w, h| {
                 let scale = ((w.min(h) as f64) / b.width.max(b.height) as f64)
@@ -671,6 +727,14 @@ fn capitalise(s: &str) -> String {
 
 fn toast(ui: &Ui, text: &str) {
     ui.toasts.add_toast(adw::Toast::new(text));
+}
+
+fn show_hints(shared: &Shared) {
+    let a = shared.borrow();
+    match &a.game.hints {
+        Some(h) => hints::show(&a.ui.window, h.clone(), a.revealed.clone()),
+        None => toast(&a.ui, "The hints could not be read."),
+    }
 }
 
 fn show_map(shared: &Shared) {
@@ -750,11 +814,114 @@ fn load_dialog(shared: &Shared, size: usize) {
 // ----------------------------------------------------------------------
 // Debugging aids
 
+/// Show a picture and start its animation, if it has one.
+fn show_picture(shared: &Shared, p: Option<Rc<wl_data::Picture>>) {
+    let serial = {
+        let mut a = shared.borrow_mut();
+        a.picture_serial += 1;
+        *a.ui.picture.borrow_mut() = p.as_deref().and_then(Surface::from_picture);
+        a.ui.picture_area.queue_draw();
+        a.picture_serial
+    };
+    let Some(p) = p.filter(|p| p.animation.is_some()) else {
+        return;
+    };
+    if !shared.borrow().settings.borrow().animations {
+        return;
+    }
+    let anim = p.animation.as_ref().unwrap();
+    let mut player = wl_data::animation::Player::new(anim, &p.name);
+    let weak = Rc::downgrade(shared);
+    // The original steps its animations ten times a second.
+    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        let Some(shared) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let a = shared.borrow();
+        if a.picture_serial != serial || !a.settings.borrow().animations {
+            return glib::ControlFlow::Break;
+        }
+        let anim = p.animation.as_ref().unwrap();
+        match player.tick(anim) {
+            Some(frames) => {
+                *a.ui.picture.borrow_mut() = Surface::from_animated(&p, &frames);
+                a.ui.picture_area.queue_draw();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        }
+    });
+}
+
+/// Start a score (`None`: stop), if music is on.
+fn play_music(shared: &Shared, name: Option<&str>) {
+    let mut a = shared.borrow_mut();
+    let (on, volume) = {
+        let s = a.settings.borrow();
+        (s.music, s.volume)
+    };
+    let Some(name) = name else {
+        if let Some(p) = &a.music {
+            p.stop();
+        }
+        return;
+    };
+    if !on {
+        return;
+    }
+    if a.music.is_none() && !a.music_tried {
+        a.music_tried = true;
+        a.music = Player::new(volume);
+    }
+    let a = &*a;
+    if let (Some(p), Some(bytes)) = (&a.music, a.game.score(name)) {
+        p.play(name, bytes);
+    }
+}
+
+fn show_preferences(shared: &Shared) {
+    // Find out now whether music can play, so the dialog can say so.
+    let (window, settings, available) = {
+        let mut a = shared.borrow_mut();
+        if a.music.is_none() && !a.music_tried {
+            a.music_tried = true;
+            let volume = a.settings.borrow().volume;
+            a.music = Player::new(volume);
+        }
+        (a.ui.window.clone(), a.settings.clone(), a.music.is_some())
+    };
+    let s = shared.clone();
+    settings::show(&window, settings, available, move |new| {
+        let a = s.borrow();
+        if a.ui.smooth.replace(new.smooth_pictures) != new.smooth_pictures {
+            a.ui.picture_area.queue_draw();
+        }
+        if let Some(p) = &a.music {
+            p.set_volume(new.volume);
+            if !new.music {
+                p.stop();
+            }
+        }
+    });
+}
+
 fn run_script(shared: &Shared) {
     let next = shared.borrow_mut().script.pop_front();
     match next {
         Some(cmd) if cmd == "#map" => {
             show_map(shared);
+            run_script(shared);
+        }
+        Some(cmd) if cmd == "#prefs" => {
+            show_preferences(shared);
+            run_script(shared);
+        }
+        Some(cmd) if cmd.starts_with("#music ") => {
+            play_music(shared, Some(cmd["#music ".len()..].trim()));
+            run_script(shared);
+        }
+        Some(cmd) if cmd == "#hints" => {
+            show_hints(shared);
             run_script(shared);
         }
         Some(cmd) => {

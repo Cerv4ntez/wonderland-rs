@@ -124,8 +124,10 @@ impl Map {
 
 fn parse_connections(d: &[u8]) -> Result<Vec<Shape>, String> {
     let words: Vec<u16> = d
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .collect();
     let at = |i: usize| {
         words

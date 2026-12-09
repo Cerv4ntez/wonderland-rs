@@ -22,7 +22,8 @@
 //! first). Runs are coded as `escape, count-4, symbol`; `escape, 0xff` is a
 //! literal escape byte. Finally every row is XORed with the row above.
 //!
-//! Format as documented by dMagnetic's `gfxloader_gfx4` (BSD-2).
+//! Format as documented by dMagnetic's `gfxloader_gfx4` (BSD-2). The
+//! animation data is described in [`crate::animation`].
 
 use crate::Error;
 use crate::archive::{Archive, Entry, Kind, read_u16, read_u32};
@@ -41,6 +42,8 @@ pub struct Picture {
     pub palette: [[u8; 3]; 16],
     /// True when animation data follows the still frame.
     pub animated: bool,
+    /// The animation, for VGA pictures that have one.
+    pub animation: Option<crate::animation::Animation>,
 }
 
 impl Picture {
@@ -118,6 +121,38 @@ pub fn decode(name: &str, tree: &[u8], data: &[u8]) -> Result<Picture, Error> {
         .ok_or_else(|| bad("no bitstream"))?;
     let animated = read_u32(data, data.len() - 4) != Some(STILL_MAGIC);
 
+    let pixels = unpack(tree, stream, width, height).map_err(|got| {
+        bad(&format!(
+            "bitstream ended after {got} of {} pixels",
+            width * height
+        ))
+    })?;
+    let animation = if animated {
+        let tail = data.get(0x2c + stream_len..).unwrap_or(&[]);
+        Some(crate::animation::Animation::parse(tree, tail).map_err(|e| bad(&e))?)
+    } else {
+        None
+    };
+
+    Ok(Picture {
+        name: name.to_string(),
+        width,
+        height,
+        pixels,
+        palette,
+        animated,
+        animation,
+    })
+}
+
+/// Decode one Huffman/RLE/XOR coded image of `width` × `height` pixels.
+/// On a short stream, the error is the number of pixels decoded.
+pub(crate) fn unpack(
+    tree: &[u8],
+    stream: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<Vec<u8>, usize> {
     let escape = tree[0x240];
     let total = width * height;
     let mut pixels = Vec::with_capacity(total);
@@ -169,25 +204,13 @@ pub fn decode(name: &str, tree: &[u8], data: &[u8]) -> Result<Picture, Error> {
         }
     }
     if pixels.len() < total {
-        return Err(bad(&format!(
-            "bitstream ended after {} of {total} pixels",
-            pixels.len()
-        )));
+        return Err(pixels.len());
     }
     pixels.truncate(total);
-
     for i in width..total {
         pixels[i] ^= pixels[i - width];
     }
-
-    Ok(Picture {
-        name: name.to_string(),
-        width,
-        height,
-        pixels,
-        palette,
-        animated,
-    })
+    Ok(pixels)
 }
 
 #[derive(Clone, Copy)]

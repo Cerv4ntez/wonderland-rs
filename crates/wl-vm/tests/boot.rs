@@ -49,6 +49,15 @@ fn starts_on_the_river_bank_and_walks() {
 
     let worn: Vec<u16> = wl_vm::World::new(&vm).worn().iter().map(|o| o.id).collect();
     assert_eq!(worn, [152, 153, 154]);
+
+    // Alice's dress is blue: the first adjective of object 152.
+    let world = wl_vm::World::new(&vm);
+    let adjectives = wl_vm::state::dictionary_bank(vm.dictionary(), 5);
+    let first = world
+        .adjectives(152)
+        .first()
+        .map(|&a| adjectives[a as usize].clone());
+    assert_eq!(first.as_deref(), Some("blue"));
 }
 
 #[test]

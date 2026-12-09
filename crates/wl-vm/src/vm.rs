@@ -208,6 +208,8 @@ pub struct Vm {
     rseed: u32,
 
     properties: u16,
+    /// The adjective lists, as last passed to the dictionary lookup.
+    adjectives: Option<u16>,
     fl_sub: u16,
     fl_tab: u16,
     fl_size: u16,
@@ -267,6 +269,7 @@ impl Vm {
             icount: 0,
             rseed: seed,
             properties: 0,
+            adjectives: None,
             fl_sub: 0,
             fl_tab: 0,
             fl_size: 0,
@@ -388,6 +391,13 @@ impl Vm {
     /// Address of the object property table (14 bytes per object).
     pub fn properties(&self) -> u16 {
         self.properties
+    }
+
+    /// Address of the adjective lists: for noun word n, the n-th list of
+    /// bytes (adjective word index + 4), each ending in 0. Known once the
+    /// story has parsed a command.
+    pub fn adjective_table(&self) -> Option<u16> {
+        self.adjectives
     }
 
     /// Objects 1..=n have a property record of their own.
@@ -1178,6 +1188,7 @@ impl Vm {
         self.write_reg(8 + 5, 1, a6);
         let mut doff = self.read_reg(8 + 3, 1) as u16;
         let mut adjlist = self.read_reg(8, 1) as u16;
+        self.adjectives = Some(adjlist);
 
         let mut bank = self.read_reg(6, 0) as u16;
         let mut flag: u8 = 0;
@@ -1394,7 +1405,7 @@ impl Vm {
             tmp = d0 & 0x7fff;
         }
         tmp &= 0x3fff;
-        let a0 = (tmp as u32 * 14 + self.properties as u32) & 0xffff_ffff;
+        let a0 = tmp as u32 * 14 + self.properties as u32;
         self.write_reg(8, 2, a0);
     }
 
@@ -1454,7 +1465,9 @@ impl Vm {
                         let exits = data
                             .get(2..)
                             .unwrap_or(&[])
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .take(n)
                             .map(|p| Exit {
                                 direction: Direction::from_code(p[0]),
