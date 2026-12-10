@@ -9,6 +9,7 @@ url="https://github.com/Cerv4ntez/wonderland-rs"
 license=('GPL-2.0-or-later')
 depends=('gtk4' 'libadwaita' 'alsa-lib' 'libpulse' 'pango' 'cairo' 'glib2' 'graphene' 'gcc-libs' 'glibc')
 makedepends=('cargo')
+options=('!debug')
 optdepends=('soundfont-fluid: General MIDI instruments for the music')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
