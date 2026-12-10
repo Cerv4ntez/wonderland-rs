@@ -1,0 +1,46 @@
+# Builds wonderland-rs from a release tag. The game's own files are not
+# part of the package: the app asks for them on first start.
+pkgname=wonderland-rs
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Desktop front end for the Magnetic Windows release of Wonderland"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Cerv4ntez/wonderland-rs"
+license=('GPL-2.0-or-later')
+depends=('gtk4' 'libadwaita' 'alsa-lib' 'libpulse' 'pango' 'cairo' 'glib2' 'graphene' 'gcc-libs' 'glibc')
+makedepends=('cargo')
+optdepends=('soundfont-fluid: General MIDI instruments for the music')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    cargo build --frozen --release -p wonderland
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo test --frozen --release -p wl-data -p wl-vm -p wonderland
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 target/release/wonderland "$pkgdir/usr/bin/wonderland"
+    install -Dm644 data/io.github.wonderland_rs.Wonderland.desktop \
+        "$pkgdir/usr/share/applications/io.github.wonderland_rs.Wonderland.desktop"
+    install -Dm644 data/icons/hicolor/scalable/apps/io.github.wonderland_rs.Wonderland.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/io.github.wonderland_rs.Wonderland.svg"
+    install -Dm644 data/icons/hicolor/symbolic/apps/io.github.wonderland_rs.Wonderland-symbolic.svg \
+        "$pkgdir/usr/share/icons/hicolor/symbolic/apps/io.github.wonderland_rs.Wonderland-symbolic.svg"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

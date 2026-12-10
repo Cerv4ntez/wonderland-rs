@@ -1,0 +1,74 @@
+# On a version tag (v0.1.0, …): build the Debian and Arch packages and
+# attach them to a GitHub release. The game's files are never involved.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl build-essential \
+            pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev libasound2-dev libpulse-dev
+      - name: Install Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Test
+        run: cargo test --locked --release -p wl-data -p wl-vm -p wonderland
+      - name: Build package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --locked -p wonderland
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: target/debian/*.deb
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel rust git \
+            gtk4 libadwaita alsa-lib libpulse pango cairo glib2 graphene
+          useradd -m builder
+      - name: Build package
+        run: |
+          mkdir /build
+          cp packaging/arch/PKGBUILD /build/
+          sed -i "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" /build/PKGBUILD
+          chown -R builder /build
+          cd /build && su builder -c "makepkg --noconfirm"
+          cp /build/*.pkg.tar.zst "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: "*.pkg.tar.zst"
+
+  release:
+    needs: [deb, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

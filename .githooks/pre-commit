@@ -4,7 +4,7 @@
 status=0
 for f in $(git diff --cached --name-only --diff-filter=AM); do
     case "$f" in
-        *.rs|*.toml|*.md|*.lock|*.desktop|data/icons/*.svg|.gitignore|.githooks/*) ;;
+        *.rs|*.toml|*.md|*.lock|*.desktop|data/icons/*.svg|.gitignore|.githooks/*|LICENSE|packaging/arch/PKGBUILD|.github/workflows/*.yml) ;;
         *) echo "pre-commit: refusing unexpected file type: $f"; status=1 ;;
     esac
     if git show ":$f" | grep -qI . ; then :; else

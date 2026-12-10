@@ -20,7 +20,26 @@ its folder (the one with `TWO.RSC`, or a folder above it) or a ZIP
 archive of it, chosen or dropped on the window. The files are checked,
 joined into one and kept as `~/.local/share/wonderland-rs/wonderland.dat`,
 so the original copy is not needed afterwards. (A folder named on the
-command line is played from there, without importing it.) To install:
+command line is played from there, without importing it.)
+
+### Packages
+
+Each [release](https://github.com/Cerv4ntez/wonderland-rs/releases)
+has packages for Arch Linux and for Debian 13 / Ubuntu 25.04 and later
+(older releases lack libadwaita 1.6). They hold the app only: the game
+is imported on first start as above.
+
+```sh
+sudo pacman -U wonderland-rs-*.pkg.tar.zst   # Arch
+sudo apt install ./wonderland-rs_*.deb       # Debian, Ubuntu
+```
+
+For the music, install a General MIDI soundfont too (`soundfont-fluid`
+on Arch, `fluid-soundfont-gm` on Debian). The PKGBUILD is in
+`packaging/arch`; the packages are built by `.github/workflows/release.yml`
+when a `v*` tag is pushed.
+
+### From source
 
 ```sh
 cargo install --path crates/wonderland
@@ -174,4 +193,4 @@ the data. Details are in the doc comments of the named files.
 
 ## License
 
-GPL-2.0-or-later.
+GPL-2.0-or-later; see `LICENSE`.
