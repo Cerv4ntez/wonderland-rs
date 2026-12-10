@@ -1315,7 +1315,7 @@ fn run_script(shared: &Shared) {
     }
 }
 
-fn snapshot(window: &adw::ApplicationWindow, path: &str) {
+pub fn snapshot(window: &adw::ApplicationWindow, path: &str) {
     // An open dialog (such as the map) is drawn above the content.
     let content = match window.visible_dialog() {
         Some(d) => d.upcast::<gtk::Widget>(),

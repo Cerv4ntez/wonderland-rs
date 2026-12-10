@@ -15,8 +15,12 @@ the desktop's own fonts.
 cargo run --release -p wonderland -- /path/to/Wonder   # the folder with TWO.RSC
 ```
 
-Without an argument the app asks for the folder once and remembers it
-(`~/.config/wonderland-rs/game-folder`). To install:
+Without an argument the app offers, on first start, to import the game:
+its folder (the one with `TWO.RSC`, or a folder above it) or a ZIP
+archive of it, chosen or dropped on the window. The files are checked,
+joined into one and kept as `~/.local/share/wonderland-rs/wonderland.dat`,
+so the original copy is not needed afterwards. (A folder named on the
+command line is played from there, without importing it.) To install:
 
 ```sh
 cargo install --path crates/wonderland

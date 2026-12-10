@@ -7,6 +7,7 @@
 mod draw;
 mod game;
 mod hints;
+mod import;
 mod links;
 mod map;
 mod music;
@@ -15,7 +16,7 @@ mod saves;
 mod settings;
 mod window;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -43,46 +44,86 @@ fn main() -> glib::ExitCode {
         quit.connect_activate(move |_, _| a.quit());
         app.add_action(&quit);
     });
-    app.connect_activate(|app| start(app, remembered_dir()));
+    app.connect_activate(|app| start(app, None));
+    // A game folder (or joined file) named on the command line is played
+    // from there, without importing it.
     app.connect_open(|app, files, _| start(app, files.first().and_then(|f| f.path())));
     app.run()
 }
 
-fn start(app: &adw::Application, dir: Option<PathBuf>) {
-    match dir {
-        Some(dir) => match game::Game::open(&dir) {
-            Ok(g) => {
-                remember_dir(&dir);
-                window::build(app, g);
+fn start(app: &adw::Application, path: Option<PathBuf>) {
+    let path = path.unwrap_or_else(|| {
+        let file = import::game_file();
+        if !file.exists() {
+            // Earlier versions played the game from a folder they
+            // remembered: import from there.
+            if let Some(dir) = old_game_folder()
+                && import::import(&dir, &file).is_ok()
+            {
+                let _ = std::fs::remove_file(old_config_file());
             }
-            Err(e) => welcome(app, Some(&format!("{}: {e}", dir.display()))),
-        },
-        None => welcome(app, None),
+        }
+        file
+    });
+    if !path.exists() {
+        return welcome(app, None);
+    }
+    match game::Game::open(&path) {
+        Ok(g) => {
+            window::build(app, g);
+        }
+        Err(e) => welcome(app, Some(&format!("The imported game could not be read: {e}"))),
     }
 }
 
-/// First start: ask for the game folder.
+/// First start: explain what is needed, and import the game.
 fn welcome(app: &adw::Application, error: Option<&str>) {
-    let description = match error {
-        Some(e) => format!(
-            "That folder could not be used.\n<small>{}</small>",
-            glib::markup_escape_text(e)
-        ),
-        None => "Choose the folder of your copy of the MS-DOS game, the one containing TWO.RSC."
-            .to_string(),
+    let intro = "This app plays Wonderland, the 1990 adventure by Magnetic Scrolls, \
+                 from your own copy of the MS-DOS release (version 1.21).\n\n\
+                 Import the game’s folder, the one holding TWO.RSC, or a ZIP archive \
+                 of it. The files are copied into the app, so afterwards your copy \
+                 can be moved or deleted.";
+    let page = adw::StatusPage::builder()
+        .icon_name(APP_ID)
+        .title("Welcome to Wonderland")
+        .description(intro)
+        .build();
+    let problem = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .visible(false)
+        .build();
+    problem.add_css_class("error");
+    let show_problem = {
+        let problem = problem.clone();
+        move |text: &str| {
+            problem.set_label(text);
+            problem.set_visible(true);
+        }
     };
-    let button = gtk::Button::builder()
-        .label("Choose Game Folder…")
+    if let Some(e) = error {
+        show_problem(e);
+    }
+
+    let folder = gtk::Button::builder().label("Import Game Folder…").build();
+    folder.add_css_class("pill");
+    folder.add_css_class("suggested-action");
+    let zip = gtk::Button::builder().label("Import ZIP Archive…").build();
+    zip.add_css_class("pill");
+    let hint = gtk::Label::new(Some("You can also drop the folder or archive here."));
+    hint.add_css_class("dim-label");
+    hint.add_css_class("caption");
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
         .halign(gtk::Align::Center)
         .build();
-    button.add_css_class("pill");
-    button.add_css_class("suggested-action");
-    let page = adw::StatusPage::builder()
-        .icon_name("folder-open-symbolic")
-        .title("Welcome to Wonderland")
-        .description(description)
-        .child(&button)
-        .build();
+    column.append(&folder);
+    column.append(&zip);
+    column.append(&hint);
+    column.append(&problem);
+    page.set_child(Some(&column));
+
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&page));
@@ -90,47 +131,101 @@ fn welcome(app: &adw::Application, error: Option<&str>) {
         .application(app)
         .title("Wonderland")
         .default_width(640)
-        .default_height(520)
+        .default_height(620)
         .content(&toolbar)
         .build();
-    let w = window.clone();
-    let a = app.clone();
-    button.connect_clicked(move |_| {
-        let dialog = gtk::FileDialog::builder()
-            .title("Choose Game Folder")
-            .modal(true)
-            .build();
-        let (w, a) = (w.clone(), a.clone());
-        dialog.select_folder(Some(&w.clone()), gio::Cancellable::NONE, move |res| {
-            if let Ok(dir) = res
-                && let Some(p) = dir.path()
-            {
-                w.close();
-                start(&a, Some(p));
+
+    // Import from `source`, then play; or say what went wrong.
+    let take = {
+        let (w, a, show) = (window.clone(), app.clone(), show_problem.clone());
+        std::rc::Rc::new(move |source: PathBuf| {
+            match import::import(&source, &import::game_file()) {
+                Ok(()) => {
+                    w.close();
+                    start(&a, None);
+                }
+                Err(e) => show(&e),
+            }
+        })
+    };
+    {
+        let (w, take) = (window.clone(), take.clone());
+        folder.connect_clicked(move |_| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Import Game Folder")
+                .modal(true)
+                .build();
+            let take = take.clone();
+            dialog.select_folder(Some(&w), gio::Cancellable::NONE, move |res| {
+                if let Some(p) = res.ok().and_then(|f| f.path()) {
+                    take(p);
+                }
+            });
+        });
+    }
+    {
+        let (w, take) = (window.clone(), take.clone());
+        zip.connect_clicked(move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("ZIP Archives"));
+            filter.add_suffix("zip");
+            filter.add_mime_type("application/zip");
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk::FileDialog::builder()
+                .title("Import ZIP Archive")
+                .modal(true)
+                .filters(&filters)
+                .build();
+            let take = take.clone();
+            dialog.open(Some(&w), gio::Cancellable::NONE, move |res| {
+                if let Some(p) = res.ok().and_then(|f| f.path()) {
+                    take(p);
+                }
+            });
+        });
+    }
+    let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+    drop.connect_drop(move |_, value, _, _| {
+        let path = value
+            .get::<gtk::gdk::FileList>()
+            .ok()
+            .and_then(|l| l.files().first().and_then(|f| f.path()));
+        match path {
+            Some(p) => {
+                let take = take.clone();
+                // Not while the drop is still being handled.
+                glib::idle_add_local_once(move || take(p));
+                true
+            }
+            None => false,
+        }
+    });
+    window.add_controller(drop);
+    window.present();
+    // Debugging: a picture of this page.
+    if let Ok(path) = std::env::var("WONDERLAND_SNAPSHOT") {
+        let w = window.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+            window::snapshot(&w, &path);
+            if let Some(app) = w.application() {
+                app.quit();
             }
         });
-    });
-    window.present();
+    }
 }
 
-fn config_file() -> PathBuf {
+/// Where earlier versions remembered the game folder.
+fn old_config_file() -> PathBuf {
     glib::user_config_dir()
         .join("wonderland-rs")
         .join("game-folder")
 }
 
-fn remembered_dir() -> Option<PathBuf> {
-    let p = std::fs::read_to_string(config_file()).ok()?;
+fn old_game_folder() -> Option<PathBuf> {
+    let p = std::fs::read_to_string(old_config_file()).ok()?;
     let p = PathBuf::from(p.trim());
     p.is_dir().then_some(p)
-}
-
-fn remember_dir(dir: &Path) {
-    let f = config_file();
-    if let Some(parent) = f.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(f, dir.to_string_lossy().as_bytes());
 }
 
 /// The app's icon, for windows and the about dialog. When run from the

@@ -82,24 +82,36 @@ const DEFAULT_PARTS: &[&str] = &[
 ];
 
 impl Archive {
-    /// Open the archive from the game folder (the one holding `TWO.RSC`).
-    pub fn open(dir: &Path) -> Result<Self, Error> {
-        let parts = part_files(dir)?;
-        let mut data = Vec::new();
-        for (path, expected) in &parts {
-            let bytes = fs::read(path).map_err(|e| Error::Io(path.clone(), e))?;
-            if let Some(n) = expected
-                && bytes.len() != *n
-            {
-                return Err(Error::Format(format!(
-                    "{} is {} bytes, ALL.RDF says {n}",
-                    path.display(),
-                    bytes.len()
-                )));
-            }
-            data.extend_from_slice(&bytes);
+    /// Open the archive: from the game folder (the one holding
+    /// `TWO.RSC`), or from a file holding the joined parts (see
+    /// [`Archive::bytes_of`]).
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        if path.is_file() {
+            let data = fs::read(path).map_err(|e| Error::Io(path.to_path_buf(), e))?;
+            return Self::from_bytes(data);
         }
-        Self::from_bytes(data)
+        let listing: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|e| Error::Io(path.to_path_buf(), e))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        Self::from_bytes(join_parts(|name| {
+            let Some(found) = listing.iter().find(|p| {
+                p.file_name()
+                    .and_then(|f| f.to_str())
+                    .is_some_and(|f| f.eq_ignore_ascii_case(name))
+            }) else {
+                return Ok(None);
+            };
+            fs::read(found)
+                .map(Some)
+                .map_err(|e| Error::Io(found.clone(), e))
+        })?)
+    }
+
+    /// The whole archive as one stream, as [`Archive::open`] reads it from
+    /// a single file.
+    pub fn bytes_of(&self) -> &[u8] {
+        &self.data
     }
 
     pub fn from_bytes(data: Vec<u8>) -> Result<Self, Error> {
@@ -153,50 +165,44 @@ impl Archive {
 ///
 /// The RDF lines read `c:\wonder\Two.rsc<TAB>362496`; only the base name is
 /// used, matched case-insensitively against the files that actually exist.
-fn part_files(dir: &Path) -> Result<Vec<(PathBuf, Option<usize>)>, Error> {
-    let listing: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| Error::Io(dir.to_path_buf(), e))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
-    let lookup = |name: &str| {
-        listing
-            .iter()
-            .find(|p| {
-                p.file_name()
-                    .and_then(|f| f.to_str())
-                    .is_some_and(|f| f.eq_ignore_ascii_case(name))
-            })
-            .cloned()
-    };
-
-    if let Some(rdf) = lookup("all.rdf") {
-        let text = fs::read(&rdf).map_err(|e| Error::Io(rdf.clone(), e))?;
-        let text = String::from_utf8_lossy(&text);
-        let mut parts = Vec::new();
+/// Join the split files into the archive's stream. `read` gives a file by
+/// name (any case), or `None` if there is none.
+pub fn join_parts(
+    read: impl Fn(&str) -> Result<Option<Vec<u8>>, Error>,
+) -> Result<Vec<u8>, Error> {
+    let mut data = Vec::new();
+    if let Some(rdf) = read("all.rdf")? {
+        let text = String::from_utf8_lossy(&rdf);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let mut fields = line.split_whitespace();
             let (Some(path), Some(size)) = (fields.next(), fields.next()) else {
                 return Err(Error::Format(format!("ALL.RDF: bad line {line:?}")));
             };
             let base = path.rsplit(['\\', '/', ':']).next().unwrap_or(path);
-            let size = size
+            let size: usize = size
                 .parse()
                 .map_err(|_| Error::Format(format!("ALL.RDF: bad size in {line:?}")))?;
-            let found = lookup(base).ok_or_else(|| Error::Missing(base.to_string()))?;
-            parts.push((found, Some(size)));
+            let bytes = read(base)?.ok_or_else(|| Error::Missing(base.to_string()))?;
+            if bytes.len() != size {
+                return Err(Error::Format(format!(
+                    "{base} is {} bytes, ALL.RDF says {size}",
+                    bytes.len()
+                )));
+            }
+            data.extend_from_slice(&bytes);
         }
-        return Ok(parts);
+        return Ok(data);
     }
-
-    let parts: Vec<_> = DEFAULT_PARTS
-        .iter()
-        .map_while(|p| lookup(&format!("{p}.rsc")))
-        .map(|p| (p, None))
-        .collect();
-    if parts.is_empty() {
+    for part in DEFAULT_PARTS {
+        match read(&format!("{part}.rsc"))? {
+            Some(bytes) => data.extend_from_slice(&bytes),
+            None => break,
+        }
+    }
+    if data.is_empty() {
         return Err(Error::Missing("TWO.RSC".into()));
     }
-    Ok(parts)
+    Ok(data)
 }
 
 pub(crate) fn read_u16(d: &[u8], at: usize) -> Option<u16> {

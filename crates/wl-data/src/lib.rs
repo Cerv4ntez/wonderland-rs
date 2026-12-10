@@ -9,7 +9,7 @@ pub mod icon;
 pub mod map;
 pub mod picture;
 
-pub use archive::{Archive, Entry, Kind};
+pub use archive::{Archive, Entry, Kind, join_parts};
 pub use icon::Bitmap;
 pub use map::Map;
 pub use picture::Picture;
