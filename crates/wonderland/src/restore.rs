@@ -361,6 +361,7 @@ fn open_file(parent: &adw::Dialog, pick: Rc<dyn Fn(Save)>) {
                 .unwrap_or_default(),
             visited: Default::default(),
             pictures: Default::default(),
+            names: Default::default(),
             bytes: data,
         });
         pick(save);

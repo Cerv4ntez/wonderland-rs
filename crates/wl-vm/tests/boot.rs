@@ -163,3 +163,24 @@ fn tells_which_verbs_do_something() {
     assert!(works(&vm, &idle, "climb stile"));
     assert!(!works(&vm, &idle, "eat stile"));
 }
+
+#[test]
+fn looks_into_other_rooms_without_going_there() {
+    let Some(mut vm) = vm() else { return };
+    until_input(&mut vm);
+    let before = vm.memory().to_vec();
+    let looked = vm.look_in(4).expect("a description");
+    assert_eq!(vm.memory(), &before[..]);
+    // The same as on going there (room 4 is east of the start).
+    vm.send_line("e");
+    let went: String = until_input(&mut vm)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let heading = |t: &str| t.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+    assert!(heading(&looked).is_some());
+    assert_eq!(heading(&looked), heading(&went));
+}

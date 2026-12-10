@@ -13,6 +13,7 @@
 //! title=The Room Title
 //! visited=1,2,4            rooms seen, for the map
 //! pictures=1:pic1,2:pic2   which picture belongs to which room
+//! name=1:The Room Title    a room's name as its heading said, one per line
 //!
 //! <the story's bytes>
 //! ```
@@ -42,6 +43,8 @@ pub struct Save {
     pub title: String,
     pub visited: BTreeSet<u8>,
     pub pictures: BTreeMap<u8, String>,
+    /// Room names seen in headings.
+    pub names: BTreeMap<u8, String>,
     pub bytes: Vec<u8>,
 }
 
@@ -87,6 +90,12 @@ impl Save {
                     .collect()
             ),
         );
+        let mut header = header;
+        header.pop(); // the empty line, after the names
+        for (r, n) in &self.names {
+            header.push_str(&format!("name={r}:{}\n", n.replace('\n', " ")));
+        }
+        header.push('\n');
         let mut out = header.into_bytes();
         out.extend_from_slice(&self.bytes);
         out
@@ -108,6 +117,7 @@ impl Save {
             title: String::new(),
             visited: BTreeSet::new(),
             pictures: BTreeMap::new(),
+            names: BTreeMap::new(),
             bytes: data[end + 2..].to_vec(),
         };
         for line in lines {
@@ -124,6 +134,13 @@ impl Save {
                     }
                 }
                 "room" => s.room = v.parse().ok(),
+                "name" => {
+                    if let Some((r, n)) = v.split_once(':')
+                        && let Ok(r) = r.parse()
+                    {
+                        s.names.insert(r, n.to_string());
+                    }
+                }
                 "title" => s.title = v.to_string(),
                 "visited" => s.visited = items().filter_map(|r| r.parse().ok()).collect(),
                 "pictures" => {
@@ -207,6 +224,7 @@ mod tests {
             title: "A Room".into(),
             visited: [1, 2].into(),
             pictures: [(1, "pic1".to_string()), (2, "pic2".to_string())].into(),
+            names: [(2, "A Room: with a colon".to_string())].into(),
             // Story bytes may hold anything, empty lines too.
             bytes: vec![0, b'\n', b'\n', 7, 255],
         }

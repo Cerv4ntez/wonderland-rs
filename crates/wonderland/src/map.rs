@@ -1,7 +1,7 @@
 //! The map: the original map sheets, redrawn at high resolution, showing
 //! only the places the player has been.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -12,14 +12,21 @@ use wl_data::{Archive, Bitmap, icon};
 use crate::draw;
 
 /// Zoom limits; the sheet is scaled to fit the dialog within these.
-const MIN_SCALE: f64 = 1.5;
+const MIN_SCALE: f64 = 2.0;
 const MAX_SCALE: f64 = 4.0;
 const TILE: f64 = 24.0;
+/// Room names: their size, and how wide they may be, in map pixels.
+const LABEL_SIZE: f64 = 4.6;
+const LABEL_WIDTH: f64 = 40.0;
+
+/// A place on a sheet: its location number, position, tile and name.
+type Place = (usize, (u16, u16), Option<Bitmap>, Option<String>);
 
 struct Sheet {
     level: u8,
-    /// Locations on this level that were visited, with their tiles.
-    places: Vec<(usize, (u16, u16), Option<Bitmap>)>,
+    /// Locations on this level that were visited, with their tiles and
+    /// names.
+    places: Vec<Place>,
     lines: Vec<Vec<(u16, u16)>>,
     labels: Vec<(String, (u16, u16))>,
     current: Option<usize>,
@@ -33,6 +40,7 @@ pub fn show(
     map: Rc<Map>,
     archive: Rc<Archive>,
     visited: &BTreeSet<u8>,
+    names: &BTreeMap<u8, String>,
     room: Option<u8>,
 ) {
     // Map locations are rooms counted from 0.
@@ -69,7 +77,7 @@ pub fn show(
 
     let sheets: Vec<Rc<Sheet>> = levels
         .iter()
-        .map(|&lv| Rc::new(sheet(&map, &archive, lv, &seen, current)))
+        .map(|&lv| Rc::new(sheet(&map, &archive, lv, &seen, names, current)))
         .collect();
     let start = current
         .and_then(|c| map.locations.get(c))
@@ -82,6 +90,29 @@ pub fn show(
         let cs = current_sheet.clone();
         area.set_draw_func(move |area, cr, w, h| {
             draw_sheet(area, cr, &cs.borrow(), w as f64, h as f64)
+        });
+    }
+    // The whole name of a place, which the map may have had to shorten.
+    area.set_has_tooltip(true);
+    {
+        let cs = current_sheet.clone();
+        area.connect_query_tooltip(move |area, x, y, _, tip| {
+            let s = cs.borrow();
+            let (scale, tx, ty) = placing(&s, area.width() as f64, area.height() as f64);
+            let (sx, sy) = ((x as f64 - tx) / scale, (y as f64 - ty) / scale);
+            let name = s.places.iter().find_map(|(_, (px, py), _, name)| {
+                let (px, py) = (*px as f64, *py as f64);
+                (sx >= px - 6.0 && sx < px + TILE + 6.0 && sy >= py - 3.0 && sy < py + TILE + 14.0)
+                    .then_some(name.as_ref())
+                    .flatten()
+            });
+            match name {
+                Some(n) => {
+                    tip.set_text(Some(n));
+                    true
+                }
+                None => false,
+            }
         });
     }
     let set_sheet = {
@@ -125,6 +156,7 @@ fn sheet(
     archive: &Archive,
     level: u8,
     seen: &BTreeSet<usize>,
+    names: &BTreeMap<u8, String>,
     current: Option<usize>,
 ) -> Sheet {
     let here =
@@ -136,7 +168,9 @@ fn sheet(
             let tile = l
                 .tile
                 .and_then(|t| icon::load(archive, &format!("map{t}")).ok());
-            Some((i, l.pos?, tile))
+            // Map locations are rooms counted from 0.
+            let name = names.get(&(i as u8 + 1)).cloned();
+            Some((i, l.pos?, tile, name))
         })
         .collect();
 
@@ -166,7 +200,7 @@ fn sheet(
 
     let mut min = (f64::MAX, f64::MAX);
     let mut max = (0f64, 0f64);
-    for (_, (x, y), _) in &places {
+    for (_, (x, y), _, _) in &places {
         min = (min.0.min(*x as f64), min.1.min(*y as f64));
         max = (max.0.max(*x as f64 + TILE), max.1.max(*y as f64 + TILE));
     }
@@ -194,18 +228,12 @@ fn draw_sheet(area: &gtk::DrawingArea, cr: &cairo::Context, s: &Sheet, w: f64, h
     let accent = adw::StyleManager::default().accent_color_rgba();
     let _ = s.level;
 
-    // Whole and half steps keep the one-pixel tiles crisp.
-    let fit = (w / s.size.0).min(h / s.size.1);
-    let scale = ((fit * 2.0).floor() / 2.0).clamp(MIN_SCALE, MAX_SCALE);
-    let (sw, sh) = (s.size.0 * scale, s.size.1 * scale);
-    cr.translate(
-        ((w - sw) / 2.0).max(0.0).round(),
-        ((h - sh) / 2.0).max(0.0).round(),
-    );
+    let (scale, tx, ty) = placing(s, w, h);
+    cr.translate(tx, ty);
     cr.scale(scale, scale);
-    cr.translate(-s.origin.0, -s.origin.1);
 
-    // Paths between places.
+    // Paths between places, kept clear of the room names.
+    cr.push_group();
     cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.55);
     cr.set_line_width(1.5);
     cr.set_line_cap(cairo::LineCap::Round);
@@ -218,9 +246,22 @@ fn draw_sheet(area: &gtk::DrawingArea, cr: &cairo::Context, s: &Sheet, w: f64, h
         }
         let _ = cr.stroke();
     }
+    let layout = label_layout(cr);
+    cr.set_operator(cairo::Operator::Clear);
+    for (i, (x, y), _, name) in &s.places {
+        let Some(name) = name else { continue };
+        layout.set_height(if crowded(s, *x, *y) { -1 } else { -2 });
+        layout.set_text(name);
+        let (lx, ly, lw, lh) = label_box(&layout, *x, *y, Some(*i) == s.current);
+        rounded(cr, lx + (LABEL_WIDTH - lw) / 2.0 - 1.5, ly - 0.5, lw + 3.0, lh + 1.0, 1.5);
+        let _ = cr.fill();
+    }
+    cr.set_operator(cairo::Operator::Over);
+    let _ = cr.pop_group_to_source();
+    let _ = cr.paint();
 
     // Places.
-    for (i, (x, y), tile) in &s.places {
+    for (i, (x, y), tile, _) in &s.places {
         let (x, y) = (*x as f64, *y as f64);
         let is_current = Some(*i) == s.current;
         if is_current {
@@ -247,6 +288,23 @@ fn draw_sheet(area: &gtk::DrawingArea, cr: &cairo::Context, s: &Sheet, w: f64, h
         }
     }
 
+    // Room names, under their tiles.
+    let layout = label_layout(cr);
+    for (i, (x, y), _, name) in &s.places {
+        let Some(name) = name else { continue };
+        let is_current = Some(*i) == s.current;
+        if is_current {
+            cr.set_source_rgba(accent.red() as f64, accent.green() as f64, accent.blue() as f64, 1.0);
+        } else {
+            cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.75);
+        }
+        layout.set_height(if crowded(s, *x, *y) { -1 } else { -2 });
+        layout.set_text(name);
+        let (lx, ly, _, _) = label_box(&layout, *x, *y, is_current);
+        cr.move_to(lx, ly);
+        pangocairo::functions::show_layout(cr, &layout);
+    }
+
     // Area names.
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(7.0);
@@ -255,6 +313,53 @@ fn draw_sheet(area: &gtk::DrawingArea, cr: &cairo::Context, s: &Sheet, w: f64, h
         cr.move_to(*x as f64, *y as f64 + 6.0);
         let _ = cr.show_text(name);
     }
+}
+
+/// How room names are set: small, centred, in at most two lines.
+fn label_layout(cr: &cairo::Context) -> gtk::pango::Layout {
+    let layout = pangocairo::functions::create_layout(cr);
+    let mut font = gtk::pango::FontDescription::from_string("Sans");
+    font.set_absolute_size(LABEL_SIZE * gtk::pango::SCALE as f64);
+    layout.set_font_description(Some(&font));
+    layout.set_width((LABEL_WIDTH * gtk::pango::SCALE as f64) as i32);
+    layout.set_height(-2);
+    layout.set_wrap(gtk::pango::WrapMode::WordChar);
+    layout.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    layout.set_alignment(gtk::pango::Alignment::Center);
+    layout
+}
+
+/// Where the name of the place at `(x, y)` goes: the layout's top left,
+/// and the size of its text.
+/// Whether another place sits right below the one at `(x, y)`, leaving
+/// room for only one line of its name.
+fn crowded(s: &Sheet, x: u16, y: u16) -> bool {
+    s.places.iter().any(|(_, (ox, oy), _, _)| {
+        let (dx, dy) = (*ox as f64 - x as f64, *oy as f64 - y as f64);
+        dx.abs() < LABEL_WIDTH * 0.75 && dy > 0.0 && dy < TILE + 2.0 * LABEL_SIZE + 6.0
+    })
+}
+
+fn label_box(layout: &gtk::pango::Layout, x: u16, y: u16, current: bool) -> (f64, f64, f64, f64) {
+    let (_, logical) = layout.pixel_extents();
+    let below = if current { 4.5 } else { 1.5 };
+    (
+        x as f64 + TILE / 2.0 - LABEL_WIDTH / 2.0,
+        y as f64 + TILE + below,
+        logical.width() as f64,
+        logical.height() as f64,
+    )
+}
+
+/// Scale and offset of the sheet in a widget of size `(w, h)`: centred,
+/// in whole and half steps that keep the one-pixel tiles crisp.
+fn placing(s: &Sheet, w: f64, h: f64) -> (f64, f64, f64) {
+    let fit = (w / s.size.0).min(h / s.size.1);
+    let scale = ((fit * 2.0).floor() / 2.0).clamp(MIN_SCALE, MAX_SCALE);
+    let (sw, sh) = (s.size.0 * scale, s.size.1 * scale);
+    let tx = ((w - sw) / 2.0).max(0.0).round() - s.origin.0 * scale;
+    let ty = ((h - sh) / 2.0).max(0.0).round() - s.origin.1 * scale;
+    (scale, tx, ty)
 }
 
 fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {

@@ -410,6 +410,25 @@ impl Vm {
         None
     }
 
+    /// What "look" says in `room`, tried on a copy of the machine with the
+    /// player put there. Only while the story waits for a line.
+    pub fn look_in(&self, room: u16) -> Option<String> {
+        let at = self.story.location;
+        let mut copy = self.clone();
+        copy.mem.get_mut(at..at + 2)?.copy_from_slice(&room.to_be_bytes());
+        let mut after = copy.attempt("look")?;
+        Some(
+            after
+                .take_events()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     /// What can be seen of the game's state: where each thing is and its
     /// flags (not, say, whether it has been looked at), and the score.
     fn state(&self) -> (Vec<u8>, (u16, u16)) {

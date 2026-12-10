@@ -132,6 +132,11 @@ the data. Details are in the doc comments of the named files.
   their flags or the score (beyond what a turn of waiting changes) or is
   not one of the stock refusals (`Story::failures`). Verbs with the same
   outcome are offered once.
+- **The player's room**: a big-endian word at 0x0B3E (found by comparing
+  memory in several rooms). Setting it on a copy of the machine and
+  asking it to "look" gives any room's heading (`Vm::look_in`), which
+  names the rooms on the map; a room that is dark without a light is
+  named by its own noun and adjective until its heading is seen.
 - **Picture sets**: the MS-DOS archive holds every picture twice. The
   VGA set (16 colours of 512 per picture, names in lower case such as
   `bank`, animated where there is an animation) is byte for byte the

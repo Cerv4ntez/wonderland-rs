@@ -860,13 +860,17 @@ fn show_hints(shared: &Shared) {
 }
 
 fn show_map(shared: &Shared) {
-    let a = shared.borrow();
+    let mut a = shared.borrow_mut();
+    let ask = a.waiting == Wait::Input;
+    let visited = a.game.visited.clone();
+    let names = a.game.room_names(&visited, ask);
     match &a.game.map {
         Some(m) => map::show(
             &a.ui.window,
             m.clone(),
             a.game.archive.clone(),
-            &a.game.visited,
+            &visited,
+            &names,
             a.game.room,
         ),
         None => toast(&a.ui, "The map data could not be read."),

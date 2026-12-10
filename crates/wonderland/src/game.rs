@@ -84,6 +84,8 @@ pub struct Game {
     pub exits: Vec<Exit>,
     pub visited: BTreeSet<u8>,
     pub room_title: String,
+    /// Names of rooms, as their headings say.
+    names: BTreeMap<u8, String>,
 
     partial: String,
     expect_heading: bool,
@@ -138,6 +140,7 @@ impl Game {
             exits: Vec::new(),
             visited: BTreeSet::new(),
             room_title: String::new(),
+            names: BTreeMap::new(),
             partial: String::new(),
             expect_heading: false,
             hidden: 0,
@@ -256,6 +259,41 @@ impl Game {
 
     pub fn picture_set(&self) -> picture::Set {
         self.picture_set
+    }
+
+    /// The names of `rooms`: from their headings seen so far, or, when
+    /// `ask` (the story waits for a line), by looking into them on a copy
+    /// of the story.
+    pub fn room_names(&mut self, rooms: &BTreeSet<u8>, ask: bool) -> BTreeMap<u8, String> {
+        for &r in rooms {
+            if ask && !self.names.contains_key(&r) {
+                let name = self.vm.look_in(r as u16).and_then(|t| {
+                    let line = t.lines().map(tidy).find(|l| !l.is_empty())?;
+                    let line = line.strip_prefix("> ").unwrap_or(&line).to_string();
+                    is_title(&line).then_some(line)
+                });
+                if let Some(n) = name {
+                    self.names.insert(r, n);
+                }
+            }
+        }
+        // Rooms not seen in the light: what the story calls them.
+        let world = World::new(&self.vm);
+        rooms
+            .iter()
+            .filter_map(|&r| match self.names.get(&r) {
+                Some(n) => Some((r, n.clone())),
+                None => {
+                    let o = world.object(r as u16)?;
+                    let name: Vec<String> = self
+                        .name(&world, &o)
+                        .split(' ')
+                        .map(capitalise)
+                        .collect();
+                    Some((r, name.join(" ")))
+                }
+            })
+            .collect()
     }
 
     /// Show pictures from `set` from now on; the picture shown now, as it
@@ -379,6 +417,7 @@ impl Game {
             self.room_pictures = save.pictures.clone();
         }
         self.visited.extend(save.visited.iter().copied());
+        self.names.extend(save.names.clone());
         self.saved_room = save.room;
         // A saved game brings back the description mode it was saved in.
         if self.verbose {
@@ -399,6 +438,7 @@ impl Game {
             title: self.room_title.clone(),
             visited: self.visited.clone(),
             pictures: self.room_pictures.clone(),
+            names: self.names.clone(),
             bytes: match bytes {
                 Some(b) => b,
                 None => self.vm.saved_game()?,
@@ -503,6 +543,9 @@ impl Game {
         self.expect_heading = false;
         if heading {
             self.room_title = text.clone();
+            if let Some(r) = self.room {
+                self.names.insert(r, text.clone());
+            }
         }
         out.push(Update::Line(
             text,
@@ -543,6 +586,14 @@ pub fn tidy(s: &str) -> String {
 }
 
 /// Room names are printed on a line of their own, ending in a space.
+/// "hole" → "Hole".
+fn capitalise(word: &str) -> String {
+    let mut c = word.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 fn looks_like_heading(raw: &str) -> bool {
     raw.ends_with(' ') && !raw.trim().is_empty()
 }

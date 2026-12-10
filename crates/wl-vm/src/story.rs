@@ -25,6 +25,8 @@ pub struct Story {
     pub score: usize,
     /// The most the score can reach, as the story itself reports it.
     pub max_score: u16,
+    /// Address of the player's room, a big-endian word.
+    pub location: usize,
     /// Messages with which the parser turns a command down (not
     /// understood, not here, too far away, …), by number.
     pub refusals: &'static [u16],
@@ -49,6 +51,7 @@ struct Layout {
     protection: usize,
     score: usize,
     max_score: u16,
+    location: usize,
     refusals: &'static [u16],
     failures: &'static [u16],
     framing: &'static [u16],
@@ -67,6 +70,9 @@ const WONDERLAND_1_21: Layout = Layout {
     // reads the same word.
     score: 0x0C20,
     max_score: 501,
+    // Found by comparing memory in several rooms; setting it and looking
+    // describes the room set.
+    location: 0x0B3E,
     // Found by trying "examine <word>" with words that name nothing at
     // hand, and noting the message numbers of the replies.
     refusals: &[605, 634, 648, 792, 932, 944, 1029, 1097],
@@ -128,6 +134,7 @@ impl Story {
             undo_pc: l.undo_pc,
             score: l.score,
             max_score: l.max_score,
+            location: l.location,
             refusals: l.refusals,
             failures: l.failures,
             framing: l.framing,
