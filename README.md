@@ -155,6 +155,11 @@ the data. Details are in the doc comments of the named files.
 7. [ ] Type-2 request (one byte at start-up) is still not understood
 8. [ ] The meaning of two words in the animation tables (see
        `animation.rs`); the script's command 04
+9. [ ] A menu entry to import the game again or replace it
+10. [ ] Import the Amiga, Atari ST and Archimedes releases (version 1.27;
+        there was never a Mac release) and switch between the picture sets
+        of the imported releases while playing. Needs their files to work
+        out how their pictures, icons and music are stored
 
 ## License
 
