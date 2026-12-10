@@ -33,9 +33,9 @@ a rabbit's ears behind it, nothing taken from the game.
 Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
 F1 hints, F9 sidebar, Ctrl+, preferences; Up and Down in the command
 line step through the commands typed so far. Items in the sidebar can be
-clicked to examine them; their menu offers other actions. In the text
-since arriving in a room, the things at hand and the ways out are shown
-in yellow, and the room's details (scenery) in blue: click one to
+clicked to examine them; their menu offers other actions. In the text,
+the things at hand and the ways out are shown in yellow, and the room's
+details (scenery) in blue; they stay so after leaving the room: click one to
 examine it or go there, or right-click it for a menu of what can be
 done with it: the app tries each of a list of common verbs on a copy of
 the game and offers the ones that do something. The score is shown in

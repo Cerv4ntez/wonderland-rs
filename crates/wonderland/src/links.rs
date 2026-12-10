@@ -67,10 +67,7 @@ pub fn setup(
         let Some(word) = word_at(&view, x, y) else {
             return;
         };
-        let cmd = target(&targets.borrow(), &word).map(|t| t.0.clone());
-        if let Some(cmd) = cmd {
-            activate(cmd);
-        }
+        activate(command(&targets.borrow(), &word));
     });
     text.add_controller(click);
 
@@ -83,8 +80,8 @@ pub fn setup(
         let Some(word) = word_at(&view, x, y) else {
             return;
         };
-        let cmd = target(&targets_r.borrow(), &word).map(|t| t.0.clone());
-        let Some(model) = cmd.and_then(|c| menu(&c)) else {
+        let cmd = command(&targets_r.borrow(), &word);
+        let Some(model) = menu(&cmd) else {
             return;
         };
         gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -135,6 +132,21 @@ pub fn find(view: &gtk::TextView, targets: &Targets, word: &str) -> Option<(f64,
     Some((x as f64 + 4.0, y as f64 + rect.height() as f64, cmd))
 }
 
+/// What clicking `word` does. A word linked earlier, in a room left since,
+/// may no longer be among the targets: it still names a way or a thing.
+fn command(targets: &Targets, word: &str) -> String {
+    if let Some((cmd, _)) = target(targets, word) {
+        return cmd.clone();
+    }
+    let word = word.to_lowercase();
+    for cmd in ["n", "ne", "e", "se", "s", "sw", "w", "nw"] {
+        if direction_words(cmd).contains(&word) {
+            return cmd.to_string();
+        }
+    }
+    format!("examine {word}")
+}
+
 /// What `word` does, also when it is a plural ("trees").
 fn target<'a>(targets: &'a Targets, word: &str) -> Option<&'a (String, Kind)> {
     let word = word.to_lowercase();
@@ -166,12 +178,13 @@ fn word_at(view: &gtk::TextView, x: f64, y: f64) -> Option<String> {
 }
 
 /// Mark the words of `targets` in the text from char offset `from`
-/// on, leaving out headings and the player's own commands. Earlier links
-/// are taken away: what they named may no longer be at hand.
+/// on, leaving out headings and the player's own commands. Links there
+/// are made afresh (what is at hand changes); links in earlier text stay
+/// as they were.
 pub fn mark(buffer: &gtk::TextBuffer, from: i32, targets: &Targets) {
     for name in [TAG, SCENERY_TAG] {
         if let Some(tag) = buffer.tag_table().lookup(name) {
-            buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+            buffer.remove_tag(&tag, &buffer.iter_at_offset(from), &buffer.end_iter());
         }
     }
     let skip: Vec<gtk::TextTag> = ["command", "heading"]
