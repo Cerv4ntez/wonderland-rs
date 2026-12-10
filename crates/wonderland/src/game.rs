@@ -290,6 +290,53 @@ impl Game {
         room_noun.is_none_or(|n| !n.eq_ignore_ascii_case(word)) && self.vm.can_examine(word)
     }
 
+    /// The verbs, from a list of common ones, that would do something to
+    /// `noun` now: tried on copies of the story. As menu labels and
+    /// commands.
+    pub fn verbs_for(&self, noun: &str) -> Vec<(&'static str, String)> {
+        const VERBS: [(&str, &str); 24] = [
+            ("Take", "take"),
+            ("Drop", "drop"),
+            ("Wear", "wear"),
+            ("Take Off", "remove"),
+            ("Open", "open"),
+            ("Close", "close"),
+            ("Eat", "eat"),
+            ("Drink", "drink"),
+            ("Read", "read"),
+            ("Search", "search"),
+            ("Look Under", "look under"),
+            ("Climb", "climb"),
+            ("Enter", "enter"),
+            ("Sit On", "sit on"),
+            ("Lie On", "lie on"),
+            ("Push", "push"),
+            ("Pull", "pull"),
+            ("Turn", "turn"),
+            ("Move", "move"),
+            ("Touch", "touch"),
+            ("Smell", "smell"),
+            ("Listen To", "listen to"),
+            ("Wake", "wake"),
+            ("Kiss", "kiss"),
+        ];
+        let idle = self.vm.idle_state();
+        // Several verbs may do the same ("pull pear" picks it too): keep
+        // the first.
+        let mut seen = Vec::new();
+        VERBS
+            .iter()
+            .map(|(label, verb)| (*label, format!("{verb} {noun}")))
+            .filter(|(_, cmd)| match self.vm.outcome(cmd, &idle) {
+                Some(o) if !seen.contains(&o) => {
+                    seen.push(o);
+                    true
+                }
+                _ => false,
+            })
+            .collect()
+    }
+
     /// The score, and the most the story says it can reach.
     pub fn score(&self) -> (u16, u16) {
         self.vm.score()

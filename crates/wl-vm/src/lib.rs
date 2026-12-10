@@ -6,4 +6,4 @@ pub mod vm;
 
 pub use state::{Object, World};
 pub use story::Story;
-pub use vm::{Direction, Event, Exit, Input, Status, Vm, Window};
+pub use vm::{Direction, Event, Exit, IdleState, Input, Outcome, Status, Vm, Window};

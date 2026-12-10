@@ -28,6 +28,13 @@ pub struct Story {
     /// Messages with which the parser turns a command down (not
     /// understood, not here, too far away, …), by number.
     pub refusals: &'static [u16],
+    /// Messages with which the story turns down what was asked of a thing
+    /// ("you can't do that to …", "… will not move", silly ideas), by
+    /// number. Some are also parts of replies that do something.
+    pub failures: &'static [u16],
+    /// Messages that only frame a reply (a name, a line break, an aside
+    /// in brackets), by number: a reply of only these says nothing.
+    pub framing: &'static [u16],
 }
 
 struct Layout {
@@ -43,6 +50,8 @@ struct Layout {
     score: usize,
     max_score: u16,
     refusals: &'static [u16],
+    failures: &'static [u16],
+    framing: &'static [u16],
 }
 
 const WONDERLAND_1_21: Layout = Layout {
@@ -60,7 +69,16 @@ const WONDERLAND_1_21: Layout = Layout {
     max_score: 501,
     // Found by trying "examine <word>" with words that name nothing at
     // hand, and noting the message numbers of the replies.
-    refusals: &[605, 634, 792, 932, 944, 1029, 1097],
+    refusals: &[605, 634, 648, 792, 932, 944, 1029, 1097],
+    // Found by trying many verbs on the things in the first rooms, and
+    // noting the message numbers of the stock replies.
+    failures: &[
+        548, 550, 555, 557, 559, 560, 568, 572, 573, 583, 591, 592, 597, 598, 606, 607, 609,
+        610, 616, 623, 624, 634, 641, 646, 647, 654, 655, 661, 662, 665, 671, 677, 681, 692,
+        694, 716, 717, 718, 719, 720, 721, 732, 744, 759, 791, 797, 798, 823, 837, 838, 844,
+        905, 912, 913, 918, 926, 1081, 1082, 1132, 1326, 1327, 1336,
+    ],
+    framing: &[643, 1053, 1054],
 };
 
 #[derive(Debug)]
@@ -111,6 +129,8 @@ impl Story {
             score: l.score,
             max_score: l.max_score,
             refusals: l.refusals,
+            failures: l.failures,
+            framing: l.framing,
         })
     }
 }

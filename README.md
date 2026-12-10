@@ -29,7 +29,10 @@ line step through the commands typed so far. Items in the sidebar can be
 clicked to examine them; their menu offers other actions. In the text
 since arriving in a room, the things at hand and the ways out are shown
 in yellow, and the room's details (scenery) in blue: click one to
-examine it or go there. The score is shown in the header bar.
+examine it or go there, or right-click it for a menu of what can be
+done with it: the app tries each of a list of common verbs on a copy of
+the game and offers the ones that do something. The score is shown in
+the header bar.
 
 The game saves itself whenever the player enters another room, and the
 app takes up the newest save when it starts. Restore Game shows every save
@@ -112,6 +115,12 @@ the data. Details are in the doc comments of the named files.
   of the text on a copy of the machine (`Vm::probe`) and keeps the words
   the parser does not turn down. The refusals are told apart by the
   number of the message the story prints (`Story::refusals`).
+- **What a verb does** (`Vm::outcome`): a command is tried on a copy;
+  it does something if it moves the player, or if its reply says more
+  than framing (`Story::framing`) and either changes where things are,
+  their flags or the score (beyond what a turn of waiting changes) or is
+  not one of the stock refusals (`Story::failures`). Verbs with the same
+  outcome are offered once.
 - **Animations** (`wl-data/src/animation.rs`): after the picture's
   bitstream come frames coded like the picture itself (with the same
   Huffman tree) and each with a transparent colour, then position tables

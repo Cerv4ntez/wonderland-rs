@@ -125,6 +125,16 @@ pub enum Window {
 }
 
 /// Why [`Vm::run`] returned.
+/// What a command did: see [`Vm::outcome`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    printed: Vec<u16>,
+    state: (Vec<u8>, (u16, u16)),
+}
+
+/// See [`Vm::idle_state`].
+pub struct IdleState(Option<(Vec<u8>, (u16, u16))>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     /// The instruction budget ran out; call `run` again.
@@ -371,6 +381,21 @@ impl Vm {
     /// `None` if the copy does not come back to the prompt soon, or wants
     /// to save, load or stop.
     pub fn probe(&self, line: &str) -> Option<(String, Vec<u16>)> {
+        let mut copy = self.attempt(line)?;
+        let text = copy
+            .take_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        Some((text, copy.printed))
+    }
+
+    /// A copy of the machine that has run `line`, up to its next prompt,
+    /// with the events of that turn.
+    fn attempt(&self, line: &str) -> Option<Vm> {
         let mut copy = self.clone();
         copy.events.clear();
         copy.text.clear();
@@ -378,21 +403,60 @@ impl Vm {
         for _ in 0..50 {
             match copy.run(100_000) {
                 Status::Running => {}
-                Status::NeedLine => {
-                    let text = copy
-                        .take_events()
-                        .into_iter()
-                        .filter_map(|e| match e {
-                            Event::Text(t) => Some(t),
-                            _ => None,
-                        })
-                        .collect();
-                    return Some((text, copy.printed));
-                }
+                Status::NeedLine => return Some(copy),
                 _ => return None,
             }
         }
         None
+    }
+
+    /// What can be seen of the game's state: where each thing is and its
+    /// flags (not, say, whether it has been looked at), and the score.
+    fn state(&self) -> (Vec<u8>, (u16, u16)) {
+        let world = crate::World::new(self);
+        let things = world
+            .objects()
+            .flat_map(|o| {
+                let [a, b] = o.parent.to_be_bytes();
+                [a, b, o.flags]
+            })
+            .collect();
+        (things, self.score())
+    }
+
+    /// Whether `line` would do something, tried on a copy of the machine:
+    /// change where things are, the score or the room, or get a reply that
+    /// is not one of the story's stock refusals. `idle` is the state after
+    /// a command that does nothing but let time pass, see
+    /// [`Vm::idle_state`].
+    pub fn does_something(&self, line: &str, idle: &IdleState) -> bool {
+        self.outcome(line, idle).is_some()
+    }
+
+    /// What `line` would do, as [`Vm::does_something`] tells; `None` if
+    /// nothing. Two commands with equal outcomes do the same.
+    pub fn outcome(&self, line: &str, idle: &IdleState) -> Option<Outcome> {
+        let after = self.attempt(line)?;
+        let state = after.state();
+        let moved = after
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Location { .. }));
+        let changed = state != self.state() && Some(&state) != idle.0.as_ref();
+        let printed = after.printed;
+        // A stock refusal may be part of a reply that does something, but a
+        // reply that says nothing is no use, whatever it changed.
+        let silent = printed.iter().all(|m| self.story.framing.contains(m));
+        let refused = printed
+            .iter()
+            .any(|m| self.story.refusals.contains(m) || self.story.failures.contains(m));
+        (moved || (!silent && (changed || !refused))).then_some(Outcome { printed, state })
+    }
+
+    /// The state after one turn of waiting, to tell what a command does
+    /// from what time does.
+    pub fn idle_state(&self) -> IdleState {
+        IdleState(self.attempt("wait").map(|v| v.state()))
     }
 
     /// The bytes the story's own "save" would write now, taken from a copy

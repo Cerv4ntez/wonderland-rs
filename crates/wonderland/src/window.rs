@@ -470,11 +470,17 @@ fn connect(shared: &Shared) {
     ui.entry.add_controller(keys);
 
     let s = shared.clone();
-    links::setup(&ui.text, app.targets.clone(), move |cmd| {
-        let s = s.clone();
-        // Not from inside the click handler: sending borrows the app.
-        glib::idle_add_local_once(move || send(&s, &cmd));
-    });
+    let m = shared.clone();
+    links::setup(
+        &ui.text,
+        app.targets.clone(),
+        move |cmd| {
+            let s = s.clone();
+            // Not from inside the click handler: sending borrows the app.
+            glib::idle_add_local_once(move || send(&s, &cmd));
+        },
+        move |cmd| link_menu(&m, cmd),
+    );
 
     let command = gio::SimpleAction::new("command", Some(glib::VariantTy::STRING));
     let s = shared.clone();
@@ -1099,6 +1105,31 @@ fn update_links(shared: &Shared) {
 }
 
 /// Show the score, lit up for a moment when it goes up.
+/// The menu of a word in the text: what can be done to the thing it
+/// names, or going the way it names. `cmd` is what clicking it does.
+fn link_menu(shared: &Shared, cmd: &str) -> Option<gio::Menu> {
+    let a = shared.try_borrow().ok()?;
+    if a.waiting != Wait::Input {
+        return None;
+    }
+    let menu = gio::Menu::new();
+    let add = |label: &str, cmd: &str| {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("win.command"), Some(&cmd.to_variant()));
+        menu.append_item(&item);
+    };
+    match cmd.strip_prefix("examine ") {
+        Some(noun) => {
+            add("Examine", cmd);
+            for (label, cmd) in a.game.verbs_for(noun) {
+                add(label, &cmd);
+            }
+        }
+        None => add("Go There", cmd),
+    }
+    Some(menu)
+}
+
 fn update_score(shared: &Shared) {
     let mut a = shared.borrow_mut();
     let (score, max) = a.game.score();
@@ -1237,6 +1268,30 @@ fn run_script(shared: &Shared) {
         Some(cmd) if cmd.starts_with("#music ") => {
             play_music(shared, Some(cmd["#music ".len()..].trim()));
             run_script(shared);
+        }
+        Some(cmd) if cmd.starts_with("#menu ") => {
+            let word = cmd["#menu ".len()..].trim().to_string();
+            let s = shared.clone();
+            // Once the text has been laid out.
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                let (view, targets) = {
+                    let a = s.borrow();
+                    (a.ui.text.clone(), a.targets.clone())
+                };
+                let found = links::find(&view, &targets.borrow(), &word);
+                if let Some((x, y, cmd)) = found
+                    && let Some(menu) = link_menu(&s, &cmd)
+                {
+                    let items: Vec<String> = (0..menu.n_items())
+                        .filter_map(|i| {
+                            menu.item_attribute_value(i, "label", None)?.get::<String>()
+                        })
+                        .collect();
+                    eprintln!("menu {word}: {}", items.join(", "));
+                    links::popup(&view, &menu, x, y);
+                }
+                run_script(&s);
+            });
         }
         Some(cmd) if cmd == "#hints" => {
             show_hints(shared);

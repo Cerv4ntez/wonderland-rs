@@ -134,3 +134,32 @@ fn saves_from_a_copy_and_restores() {
     });
     assert_eq!(room, Some(2));
 }
+
+#[test]
+fn tells_which_verbs_do_something() {
+    let Some(mut vm) = vm() else { return };
+    until_input(&mut vm);
+    let idle = vm.idle_state();
+    let works = |vm: &Vm, idle: &wl_vm::IdleState, cmd: &str| vm.does_something(cmd, idle);
+    assert!(works(&vm, &idle, "listen to river"));
+    assert!(works(&vm, &idle, "drink river"));
+    assert!(!works(&vm, &idle, "eat river"));
+    assert!(!works(&vm, &idle, "take river"));
+    assert!(!works(&vm, &idle, "take emily"));
+    assert!(!works(&vm, &idle, "read river"));
+    vm.send_line("e");
+    until_input(&mut vm);
+    let idle = vm.idle_state();
+    assert!(works(&vm, &idle, "take pears"));
+    assert!(!works(&vm, &idle, "climb tree"));
+    assert!(!works(&vm, &idle, "open tree"));
+    assert!(!works(&vm, &idle, "remove pears"));
+    assert!(!works(&vm, &idle, "examine but"));
+    vm.send_line("w");
+    until_input(&mut vm);
+    vm.send_line("sw");
+    until_input(&mut vm);
+    let idle = vm.idle_state();
+    assert!(works(&vm, &idle, "climb stile"));
+    assert!(!works(&vm, &idle, "eat stile"));
+}

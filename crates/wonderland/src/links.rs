@@ -32,11 +32,13 @@ impl Kind {
 pub type Targets = HashMap<String, (String, Kind)>;
 
 /// Style the link tag and make linked words clickable; `activate` gets
-/// the command of the word clicked.
+/// the command of the word clicked. A right click on one shows the menu
+/// `menu` makes for its command, instead of the text's own menu.
 pub fn setup(
     text: &gtk::TextView,
     targets: std::rc::Rc<std::cell::RefCell<Targets>>,
     activate: impl Fn(String) + 'static,
+    menu: impl Fn(&str) -> Option<gtk::gio::Menu> + 'static,
 ) {
     // Yellow and a light blue (not the blue of the player's commands),
     // darker on a light background so they stay readable.
@@ -55,6 +57,7 @@ pub fn setup(
         text.buffer().tag_table().add(&tag);
     }
 
+    let targets_for_menu = targets.clone();
     let click = gtk::GestureClick::builder().button(1).build();
     let view = text.clone();
     click.connect_released(move |_, n, x, y| {
@@ -71,6 +74,24 @@ pub fn setup(
     });
     text.add_controller(click);
 
+    // Before the text view's own gesture, so its menu does not open too.
+    let right = gtk::GestureClick::builder().button(3).build();
+    right.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let view = text.clone();
+    let targets_r = targets_for_menu.clone();
+    right.connect_pressed(move |gesture, _, x, y| {
+        let Some(word) = word_at(&view, x, y) else {
+            return;
+        };
+        let cmd = target(&targets_r.borrow(), &word).map(|t| t.0.clone());
+        let Some(model) = cmd.and_then(|c| menu(&c)) else {
+            return;
+        };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        popup(&view, &model, x, y);
+    });
+    text.add_controller(right);
+
     let motion = gtk::EventControllerMotion::new();
     let view = text.clone();
     motion.connect_motion(move |_, x, y| {
@@ -82,6 +103,36 @@ pub fn setup(
         view.set_cursor_from_name(Some(cursor));
     });
     text.add_controller(motion);
+}
+
+/// Show `model` as a menu at widget point `(x, y)` of `view`.
+pub fn popup(view: &gtk::TextView, model: &gtk::gio::Menu, x: f64, y: f64) {
+    let popover = gtk::PopoverMenu::from_model(Some(model));
+    popover.set_parent(view);
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        // After the chosen item's action has run.
+        gtk::glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+}
+
+/// Where the last linked `word` in the text is, in widget coordinates,
+/// and the command it has.
+pub fn find(view: &gtk::TextView, targets: &Targets, word: &str) -> Option<(f64, f64, String)> {
+    let buffer = view.buffer();
+    let (_, end) = buffer
+        .end_iter()
+        .backward_search(word, gtk::TextSearchFlags::CASE_INSENSITIVE, None)?;
+    let mut start = end;
+    start.backward_chars(word.chars().count() as i32);
+    let rect = view.iter_location(&start);
+    let (x, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, rect.x(), rect.y());
+    let cmd = target(targets, word)?.0.clone();
+    Some((x as f64 + 4.0, y as f64 + rect.height() as f64, cmd))
 }
 
 /// What `word` does, also when it is a plural ("trees").
