@@ -2,7 +2,7 @@
 Name=Wonderland
 Comment=Play the 1990 Magnetic Scrolls adventure from your own copy of the game
 Exec=wonderland %F
-Icon=applications-games
+Icon=io.github.wonderland_rs.Wonderland
 Terminal=false
 Type=Application
 Categories=Game;AdventureGame;

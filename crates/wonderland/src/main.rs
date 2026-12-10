@@ -30,6 +30,7 @@ fn main() -> glib::ExitCode {
 
     app.connect_startup(|app| {
         load_css();
+        use_icon();
         settings::apply_css(&settings::Settings::load());
         let about = gio::SimpleAction::new("about", None);
         let a = app.clone();
@@ -132,6 +133,22 @@ fn remember_dir(dir: &Path) {
     let _ = std::fs::write(f, dir.to_string_lossy().as_bytes());
 }
 
+/// The app's icon, for windows and the about dialog. When run from the
+/// source tree rather than installed, the icon theme is told where the
+/// icons are.
+fn use_icon() {
+    if let Some(display) = gtk::gdk::Display::default() {
+        let theme = gtk::IconTheme::for_display(&display);
+        if !theme.has_icon(APP_ID) {
+            let dev = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/icons");
+            if std::path::Path::new(dev).is_dir() {
+                theme.add_search_path(dev);
+            }
+        }
+    }
+    gtk::Window::set_default_icon_name(APP_ID);
+}
+
 fn load_css() {
     let css = gtk::CssProvider::new();
     css.load_from_string(
@@ -154,7 +171,7 @@ fn load_css() {
 fn show_about(app: &adw::Application) {
     let about = adw::AboutDialog::builder()
         .application_name("Wonderland")
-        .application_icon("applications-games-symbolic")
+        .application_icon(APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
         .comments("A modern front end for the 1990 Magnetic Windows release of Wonderland. It plays your own copy of the original game data.")
         .license_type(gtk::License::Gpl20)

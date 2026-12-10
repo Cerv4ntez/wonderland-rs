@@ -20,8 +20,15 @@ Without an argument the app asks for the folder once and remembers it
 
 ```sh
 cargo install --path crates/wonderland
-cp data/io.github.wonderland_rs.Wonderland.desktop ~/.local/share/applications/
+sed "s|^Exec=wonderland|Exec=$HOME/.cargo/bin/wonderland|" \
+    data/io.github.wonderland_rs.Wonderland.desktop \
+    > ~/.local/share/applications/io.github.wonderland_rs.Wonderland.desktop
+mkdir -p ~/.local/share/icons
+cp -r data/icons/hicolor ~/.local/share/icons/
 ```
+
+The icon (`data/icons`) is drawn for this project: a pocket watch with
+a rabbit's ears behind it, nothing taken from the game.
 
 Shortcuts: Ctrl+Z undo, Ctrl+S save, Ctrl+O restore, Ctrl+M map,
 F1 hints, F9 sidebar, Ctrl+, preferences; Up and Down in the command

@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d3a8f"/>
+      <stop offset="1" stop-color="#241f52"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="64" cy="78" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8f7ee6" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#8f7ee6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f9e27a"/>
+      <stop offset="0.55" stop-color="#e5a50a"/>
+      <stop offset="1" stop-color="#b5730a"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffdf4"/>
+      <stop offset="1" stop-color="#efe6cf"/>
+    </linearGradient>
+  </defs>
+
+  <!-- base, with its darker lower edge -->
+  <rect x="8" y="12" width="112" height="108" rx="22" fill="#1a1740"/>
+  <rect x="8" y="8" width="112" height="108" rx="22" fill="url(#bg)"/>
+  <rect x="8" y="8" width="112" height="108" rx="22" fill="url(#glow)"/>
+  <!-- a few stars -->
+  <g fill="#fff">
+    <circle cx="24" cy="28" r="1.6" opacity="0.8"/>
+    <circle cx="104" cy="24" r="1.3" opacity="0.7"/>
+    <circle cx="100" cy="46" r="1" opacity="0.6"/>
+    <circle cx="20" cy="58" r="1.1" opacity="0.6"/>
+    <circle cx="34" cy="16.5" r="0.9" opacity="0.5"/>
+  </g>
+
+  <!-- rabbit ears behind the watch -->
+  <g transform="rotate(-14 50 56)">
+    <path d="M42 62 C36 40 38 18 47 14 C55 18 57 40 53 62 Z" fill="#f6f5f4"/>
+    <path d="M44.5 58 C41 42 42 24 47 20 C51.5 24 52 42 50.5 58 Z" fill="#f4a6b9"/>
+  </g>
+  <g transform="rotate(12 78 56)">
+    <path d="M72 62 C66 40 68 20 77 16 C85 20 87 40 83 62 Z" fill="#e8e6e3"/>
+    <path d="M74.5 58 C71 42 72 26 77 22 C81.5 26 82 42 80.5 58 Z" fill="#ee93a8"/>
+  </g>
+
+  <!-- the watch: crown, case, face -->
+  <g transform="translate(64 76) scale(0.9) translate(-64 -80)">
+  <circle cx="64" cy="36.5" r="5" fill="none" stroke="url(#gold)" stroke-width="3"/>
+  <rect x="59" y="40" width="10" height="8" rx="2" fill="url(#gold)"/>
+  <circle cx="64" cy="80" r="35" fill="#8a5a06" opacity="0.5" transform="translate(0 2)"/>
+  <circle cx="64" cy="80" r="35" fill="url(#gold)"/>
+  <circle cx="64" cy="80" r="28.5" fill="url(#face)"/>
+  <circle cx="64" cy="80" r="28.5" fill="none" stroke="#b5730a" stroke-width="1.5"/>
+  <!-- hour marks -->
+  <g stroke="#3d3846" stroke-width="2.4" stroke-linecap="round">
+    <line x1="64" y1="55.5" x2="64" y2="60.5"/>
+    <line x1="64" y1="99.5" x2="64" y2="104.5"/>
+    <line x1="39.5" y1="80" x2="44.5" y2="80"/>
+    <line x1="83.5" y1="80" x2="88.5" y2="80"/>
+  </g>
+  <g fill="#77767b">
+    <circle cx="76.25" cy="58.8" r="1.3"/><circle cx="85.2" cy="67.75" r="1.3"/>
+    <circle cx="85.2" cy="92.25" r="1.3"/><circle cx="76.25" cy="101.2" r="1.3"/>
+    <circle cx="51.75" cy="101.2" r="1.3"/><circle cx="42.8" cy="92.25" r="1.3"/>
+    <circle cx="42.8" cy="67.75" r="1.3"/><circle cx="51.75" cy="58.8" r="1.3"/>
+  </g>
+  <!-- hands: nearly too late -->
+  <g stroke-linecap="round">
+    <line x1="64" y1="80" x2="64" y2="62" stroke="#241f31" stroke-width="3"/>
+    <line x1="64" y1="80" x2="53" y2="72" stroke="#241f31" stroke-width="3.6"/>
+    <line x1="64" y1="80" x2="78" y2="93" stroke="#c01c28" stroke-width="1.4"/>
+  </g>
+  <circle cx="64" cy="80" r="3" fill="#241f31"/>
+  <!-- shine -->
+  <path d="M40 66 A28 28 0 0 1 58 52.5" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" opacity="0.6"/>
+  </g>
+</svg>
