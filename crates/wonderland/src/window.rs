@@ -141,6 +141,8 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         };
         a.ui.smooth.set(smooth);
         a.game.verbose = verbose;
+        let set = picture_set(&a.settings.borrow());
+        a.game.set_picture_set(set);
         // Test runs (WONDERLAND_SCRIPT) keep away from the player's saves
         // unless given a folder of their own.
         let dir = match std::env::var_os("WONDERLAND_SAVES") {
@@ -1210,6 +1212,14 @@ fn play_music(shared: &Shared, name: Option<&str>) {
     }
 }
 
+fn picture_set(s: &Settings) -> wl_data::picture::Set {
+    if s.ega {
+        wl_data::picture::Set::Ega
+    } else {
+        wl_data::picture::Set::Vga
+    }
+}
+
 fn show_preferences(shared: &Shared) {
     // Find out now whether music can play, so the dialog can say so.
     let (window, settings, available) = {
@@ -1240,6 +1250,12 @@ fn show_preferences(shared: &Shared) {
         };
         if switch {
             pump(&s);
+        }
+        let set = picture_set(new);
+        let changed = s.borrow().game.picture_set() != set;
+        if changed {
+            let p = s.borrow_mut().game.set_picture_set(set);
+            show_picture(&s, p);
         }
         let a = s.borrow();
         if a.ui.smooth.replace(new.smooth_pictures) != new.smooth_pictures {

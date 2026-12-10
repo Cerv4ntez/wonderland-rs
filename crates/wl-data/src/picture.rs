@@ -85,13 +85,57 @@ pub fn picture_entries(archive: &Archive) -> Vec<(&Entry, &Entry)> {
         .collect()
 }
 
-/// Load the first picture of this name.
+/// Which of the MS-DOS release's two sets of pictures to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Set {
+    /// 16 colours of 512, chosen per picture; some pictures are animated.
+    /// The same pictures as the Amiga and Atari ST releases. Named in
+    /// lower case ("bank"); the still versions of some animated ones in
+    /// capitals ("CATTER").
+    #[default]
+    Vga,
+    /// The 16 fixed EGA colours, no animations. Named with a capital
+    /// ("Bank"). A few pictures have no EGA version: the VGA one is shown.
+    Ega,
+}
+
+/// Load the picture of this name from the VGA set: the entry of exactly
+/// this name, else the first of any case.
 pub fn load(archive: &Archive, name: &str) -> Result<Picture, Error> {
-    let (data, tree) = picture_entries(archive)
-        .into_iter()
-        .find(|(d, _)| d.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| Error::Missing(format!("picture {name}")))?;
+    load_from(archive, name, Set::Vga)
+}
+
+/// Load the picture of this name from `set`.
+pub fn load_from(archive: &Archive, name: &str, set: Set) -> Result<Picture, Error> {
+    let entries = picture_entries(archive);
+    let ega_name = capitalised(name);
+    let ega = || {
+        entries
+            .iter()
+            .find(|(d, _)| d.name == ega_name && d.name != name.to_uppercase())
+    };
+    let vga = || {
+        entries
+            .iter()
+            .find(|(d, _)| d.name == name)
+            .or_else(|| entries.iter().find(|(d, _)| d.name.eq_ignore_ascii_case(name)))
+    };
+    let found = match set {
+        Set::Ega => ega().or_else(vga),
+        Set::Vga => vga(),
+    };
+    let (data, tree) = found.ok_or_else(|| Error::Missing(format!("picture {name}")))?;
     decode(&data.name, archive.bytes(tree), archive.bytes(data))
+}
+
+/// "bank" → "Bank".
+fn capitalised(name: &str) -> String {
+    let lower = name.to_lowercase();
+    let mut chars = lower.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 pub fn decode(name: &str, tree: &[u8], data: &[u8]) -> Result<Picture, Error> {

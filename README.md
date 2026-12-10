@@ -56,7 +56,7 @@ Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
 `~/.local/share/soundfonts`, or named by `WONDERLAND_SOUNDFONT`).
 Preferences (story font and size, full room descriptions on every visit,
-picture scaling, animations, music) are
+VGA or EGA pictures, picture scaling, animations, music) are
 kept in `~/.config/wonderland-rs/settings`.
 
 ## Game files
@@ -132,6 +132,12 @@ the data. Details are in the doc comments of the named files.
   their flags or the score (beyond what a turn of waiting changes) or is
   not one of the stock refusals (`Story::failures`). Verbs with the same
   outcome are offered once.
+- **Picture sets**: the MS-DOS archive holds every picture twice. The
+  VGA set (16 colours of 512 per picture, names in lower case such as
+  `bank`, animated where there is an animation) is byte for byte the
+  same as the Amiga release's; the EGA set (the 16 fixed EGA colours,
+  names capitalised such as `Bank`, never animated) lacks six pictures.
+  Still versions of a few animated pictures are named in capitals.
 - **Animations** (`wl-data/src/animation.rs`): after the picture's
   bitstream come frames coded like the picture itself (with the same
   Huffman tree) and each with a transparent colour, then position tables
@@ -156,10 +162,10 @@ the data. Details are in the doc comments of the named files.
 8. [ ] The meaning of two words in the animation tables (see
        `animation.rs`); the script's command 04
 9. [ ] A menu entry to import the game again or replace it
-10. [ ] Import the Amiga, Atari ST and Archimedes releases (version 1.27;
-        there was never a Mac release) and switch between the picture sets
-        of the imported releases while playing. Needs their files to work
-        out how their pictures, icons and music are stored
+10. [ ] Music with the Amiga release's own instruments (its scores are
+        MIDI files with other arrangements, and 21 sampled instruments;
+        which part plays on which instrument is not known yet). Its
+        pictures and icons are the same as the MS-DOS VGA ones
 
 ## License
 

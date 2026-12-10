@@ -16,6 +16,8 @@ pub struct Settings {
     pub text_size: f64,
     /// Smooth (rather than pixel-sharp) scaling of pictures.
     pub smooth_pictures: bool,
+    /// The EGA pictures rather than the VGA ones.
+    pub ega: bool,
     /// Full room descriptions on every visit ("verbose").
     pub verbose: bool,
     /// Play the animations some pictures have.
@@ -31,6 +33,7 @@ impl Default for Settings {
             font: String::new(),
             text_size: 112.0,
             smooth_pictures: false,
+            ega: false,
             verbose: true,
             animations: true,
             music: true,
@@ -60,6 +63,7 @@ impl Settings {
                 "font" => s.font = v.to_string(),
                 "text-size" => s.text_size = v.parse().unwrap_or(s.text_size).clamp(60.0, 250.0),
                 "smooth-pictures" => s.smooth_pictures = v == "true",
+                "pictures" => s.ega = v == "ega",
                 "animations" => s.animations = v == "true",
                 "verbose" => s.verbose = v == "true",
                 "music" => s.music = v == "true",
@@ -76,10 +80,11 @@ impl Settings {
             let _ = std::fs::create_dir_all(d);
         }
         let text = format!(
-            "font={}\ntext-size={}\nsmooth-pictures={}\nanimations={}\nverbose={}\nmusic={}\nvolume={}\n",
+            "font={}\ntext-size={}\nsmooth-pictures={}\npictures={}\nanimations={}\nverbose={}\nmusic={}\nvolume={}\n",
             self.font.replace('\n', " "),
             self.text_size,
             self.smooth_pictures,
+            if self.ega { "ega" } else { "vga" },
             self.animations,
             self.verbose,
             self.music,
@@ -244,6 +249,20 @@ pub fn show(
 
     // ---- pictures
     let pictures = adw::PreferencesGroup::builder().title("Pictures").build();
+    let style = adw::ComboRow::builder()
+        .title("Graphics")
+        .subtitle("VGA, as on the Amiga, or the 16 fixed colours of EGA")
+        .model(&gtk::StringList::new(&["VGA", "EGA"]))
+        .selected(if current.ega { 1 } else { 0 })
+        .build();
+    {
+        let u = update.clone();
+        style.connect_selected_notify(move |r| {
+            let ega = r.selected() == 1;
+            u(&|s| s.ega = ega);
+        });
+    }
+    pictures.add(&style);
     let smooth = adw::SwitchRow::builder()
         .title("Smooth Scaling")
         .subtitle("Blend pixels when enlarging pictures, instead of keeping them sharp")

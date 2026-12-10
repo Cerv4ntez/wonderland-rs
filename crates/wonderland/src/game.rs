@@ -72,6 +72,10 @@ pub struct Game {
     nouns: Vec<String>,
     adjectives: Vec<String>,
     pictures: BTreeMap<String, Rc<Picture>>,
+    /// Which set of pictures to show.
+    picture_set: picture::Set,
+    /// The picture shown now, by name.
+    shown: Option<String>,
     /// The story sends a room's picture only on the first visit, so
     /// remember which picture belongs to which room.
     room_pictures: BTreeMap<u8, String>,
@@ -127,6 +131,8 @@ impl Game {
             nouns,
             adjectives,
             pictures: BTreeMap::new(),
+            picture_set: picture::Set::default(),
+            shown: None,
             room_pictures: BTreeMap::new(),
             room: None,
             exits: Vec::new(),
@@ -206,6 +212,7 @@ impl Game {
                 if let Some(r) = self.room {
                     self.room_pictures.insert(r, name.clone());
                 }
+                self.shown = Some(name.clone());
                 out.push(Update::Picture(self.picture(&name)));
             }
             Event::PictureOff => {}
@@ -214,11 +221,8 @@ impl Game {
                 self.exits = exits;
                 self.visited.insert(room);
                 self.expect_heading = true;
-                let pic = self
-                    .room_pictures
-                    .get(&room)
-                    .cloned()
-                    .and_then(|n| self.picture(&n));
+                self.shown = self.room_pictures.get(&room).cloned();
+                let pic = self.shown.clone().and_then(|n| self.picture(&n));
                 out.push(Update::Picture(pic));
                 out.push(Update::Location);
             }
@@ -250,11 +254,26 @@ impl Game {
             .map(|e| self.archive.bytes(e))
     }
 
+    pub fn picture_set(&self) -> picture::Set {
+        self.picture_set
+    }
+
+    /// Show pictures from `set` from now on; the picture shown now, as it
+    /// looks in that set.
+    pub fn set_picture_set(&mut self, set: picture::Set) -> Option<Rc<Picture>> {
+        if set != self.picture_set {
+            self.picture_set = set;
+            self.pictures.clear();
+        }
+        let name = self.shown.clone()?;
+        self.picture(&name)
+    }
+
     fn picture(&mut self, name: &str) -> Option<Rc<Picture>> {
         if let Some(p) = self.pictures.get(name) {
             return Some(p.clone());
         }
-        let p = Rc::new(picture::load(&self.archive, name).ok()?);
+        let p = Rc::new(picture::load_from(&self.archive, name, self.picture_set).ok()?);
         self.pictures.insert(name.to_string(), p.clone());
         Some(p)
     }
