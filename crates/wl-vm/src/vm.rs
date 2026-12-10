@@ -395,6 +395,24 @@ impl Vm {
         None
     }
 
+    /// The bytes the story's own "save" would write now, taken from a copy
+    /// of the machine, so the game (its turn, its undo) does not change.
+    /// Only while the story waits for a line.
+    pub fn saved_game(&self) -> Option<Vec<u8>> {
+        let mut copy = self.clone();
+        copy.events.clear();
+        copy.text.clear();
+        copy.send_line("save");
+        for _ in 0..50 {
+            match copy.run(100_000) {
+                Status::Running => {}
+                Status::Save(bytes) => return Some(bytes),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Whether "examine `word`" would describe something, tried on a copy
     /// of the machine.
     pub fn can_examine(&self, word: &str) -> bool {
@@ -415,7 +433,8 @@ impl Vm {
     }
 
     /// Answer a [`Status::Load`] with the saved bytes, or `None` on failure.
-    pub fn load_done(&mut self, data: Option<&[u8]>) {
+    /// Whether the bytes were taken (they must be of the size asked for).
+    pub fn load_done(&mut self, data: Option<&[u8]>) -> bool {
         if let Pending::Load { addr, size } = self.pending {
             let ok = match data {
                 Some(d) if d.len() == size => {
@@ -428,7 +447,9 @@ impl Vm {
             };
             self.write_reg(7, 0, if ok { 0 } else { 1 });
             self.pending = Pending::None;
+            return ok;
         }
+        false
     }
 
     /// The VM's memory, for inspecting game state.

@@ -10,6 +10,8 @@ use wl_data::hints::Hints;
 use wl_data::{Archive, Map, Picture, picture};
 use wl_vm::{Event, Exit, Input, Object, Status, Story, Vm, Window, World};
 
+use crate::saves::{self, Save};
+
 /// How much to run per main-loop slice. About one move takes 1–2 million.
 const SLICE: usize = 300_000;
 
@@ -37,6 +39,8 @@ pub enum Update {
     /// Play this score, or stop the music.
     Music(Option<String>),
     Restarted,
+    /// A saved game was taken up at the start: what to tell the player.
+    Resumed(Save),
 }
 
 /// Why the session stopped running.
@@ -83,10 +87,23 @@ pub struct Game {
     hidden: usize,
     /// Commands to send by this program, one after the other, before the
     /// player gets the prompt.
-    pending: std::collections::VecDeque<String>,
+    pending: std::collections::VecDeque<(String, Reply)>,
     /// Ask for full room descriptions on every visit, not just the first.
     pub verbose: bool,
     started: bool,
+    /// Where saves go; `None` saves nothing by itself.
+    pub saves: Option<std::path::PathBuf>,
+    /// The save to take up once the story has started.
+    pub resume: Option<Save>,
+    /// The room of the last save, so moving elsewhere saves again.
+    saved_room: Option<u8>,
+}
+
+/// Whether the reply to a command this program sends is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Hidden,
+    Shown,
 }
 
 impl Game {
@@ -121,6 +138,9 @@ impl Game {
             pending: Default::default(),
             verbose: true,
             started: false,
+            saves: None,
+            resume: None,
+            saved_room: None,
         })
     }
 
@@ -138,20 +158,35 @@ impl Game {
                 if !self.started {
                     // The original front end switched pictures on itself.
                     self.started = true;
-                    self.pending.push_back("graphics".into());
+                    self.queue("graphics", Reply::Hidden);
                     if self.verbose {
-                        self.pending.push_back("verbose".into());
+                        self.queue("verbose", Reply::Hidden);
+                    }
+                    if self.resume.is_some() {
+                        self.queue("restore", Reply::Hidden);
                     }
                 }
                 self.hidden = self.hidden.saturating_sub(1);
-                if let Some(cmd) = self.pending.pop_front() {
-                    self.send_hidden(&cmd);
+                if let Some((cmd, reply)) = self.pending.pop_front() {
+                    match reply {
+                        Reply::Hidden => self.send_hidden(&cmd),
+                        Reply::Shown => self.vm.send_line(&cmd),
+                    }
                     return Wait::Busy;
                 }
+                self.autosave(out);
                 Wait::Input
             }
             Status::Save(b) => Wait::Save(b),
-            Status::Load(n) => Wait::Load(n),
+            Status::Load(n) => match self.resume.take() {
+                Some(save) => {
+                    if self.restore(Some(&save)) {
+                        out.push(Update::Resumed(save));
+                    }
+                    Wait::Busy
+                }
+                None => Wait::Load(n),
+            },
             Status::Stopped => {
                 self.end_of_output(out);
                 Wait::Ended
@@ -196,6 +231,7 @@ impl Game {
             Event::OpenWindow(w) => out.push(Update::OpenWindow(w)),
             Event::Restarted => {
                 self.visited.clear();
+                self.room_pictures.clear();
                 self.room = None;
                 self.started = false;
                 out.push(Update::Restarted);
@@ -259,11 +295,69 @@ impl Game {
         self.vm.score()
     }
 
-    pub fn load_done(&mut self, data: Option<&[u8]>) {
-        self.vm.load_done(data);
+    fn queue(&mut self, cmd: &str, reply: Reply) {
+        self.pending.push_back((cmd.to_string(), reply));
+    }
+
+    /// Answer the story's request for a saved game, `None` for none.
+    /// Whether the save was taken up.
+    pub fn restore(&mut self, save: Option<&Save>) -> bool {
+        if !self.vm.load_done(save.map(|s| &s.bytes[..])) {
+            return false;
+        }
+        let Some(save) = save else { return false };
+        // The story's reply to "restore" is only the room's name: hide it
+        // and describe the room in full instead.
+        self.hidden = 1;
+        if !save.pictures.is_empty() {
+            self.room_pictures = save.pictures.clone();
+        }
+        self.visited.extend(save.visited.iter().copied());
+        self.saved_room = save.room;
         // A saved game brings back the description mode it was saved in.
-        if data.is_some() && self.verbose {
-            self.pending.push_back("verbose".into());
+        if self.verbose {
+            self.queue("verbose", Reply::Hidden);
+        }
+        self.queue("look", Reply::Shown);
+        true
+    }
+
+    /// The game as it is now, for saving.
+    pub fn snapshot(&self, kind: saves::Kind, bytes: Option<Vec<u8>>) -> Option<Save> {
+        let room = self.room;
+        Some(Save {
+            time: saves::now(),
+            kind,
+            score: self.score(),
+            room,
+            title: self.room_title.clone(),
+            visited: self.visited.clone(),
+            pictures: self.room_pictures.clone(),
+            bytes: match bytes {
+                Some(b) => b,
+                None => self.vm.saved_game()?,
+            },
+        })
+    }
+
+    /// The picture of the room a save was made in.
+    pub fn save_picture(&mut self, save: &Save) -> Option<Rc<Picture>> {
+        let name = save.pictures.get(&save.room?)?.clone();
+        self.picture(&name)
+    }
+
+    /// Save on arriving in another room.
+    fn autosave(&mut self, out: &mut Vec<Update>) {
+        let Some(dir) = &self.saves else { return };
+        if self.room.is_none() || self.room == self.saved_room {
+            return;
+        }
+        self.saved_room = self.room;
+        let Some(save) = self.snapshot(saves::Kind::Auto, None) else {
+            return;
+        };
+        if let Err(e) = saves::store(dir, &save) {
+            out.push(Update::Line(e, LineKind::Note));
         }
     }
 

@@ -31,6 +31,13 @@ since arriving in a room, the things at hand and the ways out are shown
 in yellow, and the room's details (scenery) in blue: click one to
 examine it or go there. The score is shown in the header bar.
 
+The game saves itself whenever the player enters another room, and the
+app takes up the newest save when it starts. Restore Game shows every save
+on a timeline, by day, with the room, its picture, the time and the
+score; a button there restores from a file instead, also a save of the
+original program. Saves are kept in `~/.local/share/wonderland-rs/saves`
+(the newest 40 autosaves, and every save made by the player).
+
 Music needs a General MIDI SoundFont, such as `FluidR3_GM.sf2` (found in
 `/usr/share/soundfonts`, `/usr/share/sounds/sf2` or
 `~/.local/share/soundfonts`, or named by `WONDERLAND_SOUNDFONT`).

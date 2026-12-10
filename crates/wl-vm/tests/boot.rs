@@ -98,3 +98,39 @@ fn tells_what_can_be_examined_without_changing_the_game() {
     assert!(!vm.can_examine("xyzzy"));
     assert_eq!(vm.memory(), &before[..]);
 }
+
+#[test]
+fn saves_from_a_copy_and_restores() {
+    let Some(mut vm) = vm() else { return };
+    until_input(&mut vm);
+    vm.send_line("sw");
+    until_input(&mut vm);
+    let before = vm.memory().to_vec();
+    let saved = vm.saved_game().expect("a saved game");
+    assert_eq!(vm.memory(), &before[..]);
+
+    // The same bytes as the story's own save.
+    vm.send_line("save");
+    let Status::Save(bytes) = vm.run(1_000_000) else {
+        panic!("no save")
+    };
+    assert_eq!(bytes, saved);
+    vm.save_done(true);
+    until_input(&mut vm);
+
+    // Walk back to the bank, then restore: back in the lane.
+    vm.send_line("ne");
+    until_input(&mut vm);
+    vm.send_line("restore");
+    let Status::Load(size) = vm.run(1_000_000) else {
+        panic!("no load")
+    };
+    assert_eq!(size, saved.len());
+    assert!(vm.load_done(Some(&saved)));
+    let events = until_input(&mut vm);
+    let room = events.iter().rev().find_map(|e| match e {
+        Event::Location { room, .. } => Some(*room),
+        _ => None,
+    });
+    assert_eq!(room, Some(2));
+}

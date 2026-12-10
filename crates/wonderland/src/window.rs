@@ -14,7 +14,7 @@ use crate::draw::{self, Surface};
 use crate::game::{Game, Item, LineKind, Update, Wait};
 use crate::music::Player;
 use crate::settings::{self, Settings};
-use crate::{hints, links, map};
+use crate::{hints, links, map, restore, saves};
 
 pub struct Ui {
     pub window: adw::ApplicationWindow,
@@ -141,6 +141,15 @@ pub fn build(app: &adw::Application, game: Game) -> Shared {
         };
         a.ui.smooth.set(smooth);
         a.game.verbose = verbose;
+        // Test runs (WONDERLAND_SCRIPT) keep away from the player's saves
+        // unless given a folder of their own.
+        let dir = match std::env::var_os("WONDERLAND_SAVES") {
+            Some(d) => Some(PathBuf::from(d)),
+            None if a.script.is_empty() => Some(saves::folder()),
+            None => None,
+        };
+        a.game.resume = dir.as_deref().and_then(saves::latest);
+        a.game.saves = dir;
     }
     connect(&shared);
     shared.borrow().ui.window.present();
@@ -581,8 +590,8 @@ fn pump(shared: &Shared) {
                 update_score(&s);
                 run_script(&s);
             }
-            Wait::Save(bytes) => save_dialog(&s, bytes),
-            Wait::Load(size) => load_dialog(&s, size),
+            Wait::Save(bytes) => save_game(&s, bytes),
+            Wait::Load(_) => restore_game(&s),
             Wait::Ended => {
                 let a = s.borrow();
                 a.ui.entry.set_sensitive(false);
@@ -627,6 +636,26 @@ fn apply(shared: &Shared, updates: Vec<Update>) {
                 a.turn_start = 0;
                 a.room_start = 0;
                 a.ui.text.buffer().set_text("");
+            }
+            Update::Resumed(save) => {
+                {
+                    let mut a = shared.borrow_mut();
+                    a.turn_start = 0;
+                    a.room_start = 0;
+                    a.ui.text.buffer().set_text("");
+                }
+                let when = glib::DateTime::from_unix_local(save.time)
+                    .ok()
+                    .and_then(|t| {
+                        let clock = t.format("%H:%M").ok()?;
+                        Some(format!("{}, {clock}", restore::date(&t, false)))
+                    })
+                    .unwrap_or_default();
+                add_line(
+                    &shared.borrow().ui,
+                    &format!("Your game goes on from where it was saved, {when}."),
+                    LineKind::Note,
+                );
             }
         }
     }
@@ -839,61 +868,58 @@ fn show_map(shared: &Shared) {
 // ----------------------------------------------------------------------
 // Saving and restoring
 
-fn save_dialog(shared: &Shared, bytes: Vec<u8>) {
-    let window = shared.borrow().ui.window.clone();
-    let dialog = gtk::FileDialog::builder()
-        .title("Save Game")
-        .modal(true)
-        .initial_name("wonderland.sav")
-        .build();
-    let s = shared.clone();
-    dialog.save(Some(&window), gio::Cancellable::NONE, move |res| {
-        let ok = match res {
-            Ok(file) => match file.path() {
-                Some(p) => write_save(&p, &bytes)
-                    .map_err(|e| toast(&s.borrow().ui, &e))
-                    .is_ok(),
-                None => false,
-            },
-            Err(_) => false,
-        };
-        s.borrow_mut().game.save_done(ok);
-        s.borrow_mut().waiting = Wait::Busy;
-        pump(&s);
-    });
+/// The story saves: into the timeline of saves.
+fn save_game(shared: &Shared, bytes: Vec<u8>) {
+    let ok = {
+        let a = shared.borrow();
+        let save = a.game.snapshot(saves::Kind::Manual, Some(bytes));
+        match (&a.game.saves, save) {
+            (Some(dir), Some(save)) => saves::store(dir, &save)
+                .map_err(|e| toast(&a.ui, &e))
+                .is_ok(),
+            _ => false,
+        }
+    };
+    if ok {
+        toast(&shared.borrow().ui, "Game saved");
+    }
+    shared.borrow_mut().game.save_done(ok);
+    shared.borrow_mut().waiting = Wait::Busy;
+    pump(shared);
 }
 
-fn write_save(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
-    std::fs::write(path, bytes).map_err(|e| format!("Could not save: {e}"))
-}
-
-fn load_dialog(shared: &Shared, size: usize) {
-    let window = shared.borrow().ui.window.clone();
-    let dialog = gtk::FileDialog::builder()
-        .title("Restore Game")
-        .modal(true)
-        .build();
+/// The story asks for a saved game: offer the timeline of saves.
+fn restore_game(shared: &Shared) {
+    let (window, shown) = {
+        let mut a = shared.borrow_mut();
+        let entries = a.game.saves.as_deref().map(saves::list).unwrap_or_default();
+        let shown: Vec<restore::Shown> = entries
+            .into_iter()
+            .map(|entry| restore::Shown {
+                picture: a
+                    .game
+                    .save_picture(&entry.save)
+                    .and_then(|p| Surface::from_picture(&p)),
+                entry,
+            })
+            .collect();
+        (a.ui.window.clone(), shown)
+    };
     let s = shared.clone();
-    dialog.open(Some(&window), gio::Cancellable::NONE, move |res| {
-        let data = res
-            .ok()
-            .and_then(|f| f.path())
-            .and_then(|p| std::fs::read(p).ok());
-        let data = match data {
-            Some(d) if d.len() == size => Some(d),
-            Some(_) => {
-                toast(
-                    &s.borrow().ui,
-                    "That file is not a saved game of this story.",
-                );
-                None
-            }
-            None => None,
-        };
-        s.borrow_mut().game.load_done(data.as_deref());
+    restore::show(&window, shown, move |save| {
+        let picked = save.is_some();
+        let ok = s.borrow_mut().game.restore(save.as_ref());
+        if picked && !ok {
+            toast(&s.borrow().ui, "That is not a saved game of this story.");
+        }
         s.borrow_mut().waiting = Wait::Busy;
-        pump(&s);
+        // Not from inside the dialog's handler.
+        let s = s.clone();
+        glib::idle_add_local_once(move || pump(&s));
     });
+    if std::env::var_os("WONDERLAND_SNAPSHOT").is_some() {
+        run_script(shared);
+    }
 }
 
 // ----------------------------------------------------------------------

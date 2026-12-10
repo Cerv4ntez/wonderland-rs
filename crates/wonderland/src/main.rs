@@ -10,6 +10,8 @@ mod hints;
 mod links;
 mod map;
 mod music;
+mod restore;
+mod saves;
 mod settings;
 mod window;
 
@@ -137,6 +139,9 @@ fn load_css() {
         textview.story text { background: transparent; }
         .picture-frame { background: #121214; }
         entry.command-entry { min-height: 42px; font-size: 1.08em; }
+        list.timeline { background: none; }
+        list.timeline > row { padding: 0 6px; border-radius: 12px; }
+        .save-picture { border-radius: 6px; }
         ",
     );
     gtk::style_context_add_provider_for_display(
